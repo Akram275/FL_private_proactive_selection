@@ -28,9 +28,10 @@ DEFAULT_ROOT = os.environ.get("FEDSEL_DATA", os.path.join(os.path.dirname(__file
 
 @dataclass
 class ClientData:
-    raw: np.ndarray        # [n, F] raw folktables feature values (schema.features order)
+    raw: np.ndarray        # [n, F] raw feature values (schema.features order)
     y: np.ndarray          # [n] int labels
     codes: np.ndarray      # [n, V] public-domain codes (features + label)
+    x: Optional[np.ndarray] = None   # precomputed model inputs (non-ACS datasets)
 
 
 @dataclass
@@ -102,12 +103,16 @@ def load_task(task: str, year: str = "2018", root: str = DEFAULT_ROOT,
 # ---------------------------------------------------------------------------
 
 def model_dim(schema: TaskSchema) -> int:
+    if schema.input_dim is not None:
+        return schema.input_dim
     sp = schema.specs
     return sum(sp[f].size for f in schema.features) + sum(1 for f in schema.features if sp[f].numeric)
 
 
 def model_inputs(schema: TaskSchema, cd: ClientData) -> np.ndarray:
     """One-hot public codes + publicly scaled numerical columns (float32 [n, model_dim])."""
+    if cd.x is not None:
+        return cd.x.astype(np.float32, copy=False)
     n = len(cd.y)
     blocks = []
     for j, f in enumerate(schema.features):
@@ -122,3 +127,32 @@ def model_inputs(schema: TaskSchema, cd: ClientData) -> np.ndarray:
             x = np.where(x < v.lower, 0.0, x) / v.scale
             blocks.append(np.clip(x, -5, 5)[:, None])
     return np.concatenate(blocks, axis=1)
+
+
+# ---------------------------------------------------------------------------
+# Pooling and re-partitioning (controlled heterogeneity, fedsel.partition)
+# ---------------------------------------------------------------------------
+
+def subset(cd: ClientData, idx: np.ndarray) -> ClientData:
+    return ClientData(cd.raw[idx], cd.y[idx], cd.codes[idx], None if cd.x is None else cd.x[idx])
+
+
+def concat(cds: List[ClientData]) -> ClientData:
+    xs = [c.x for c in cds]
+    return ClientData(np.concatenate([c.raw for c in cds]), np.concatenate([c.y for c in cds]),
+                      np.concatenate([c.codes for c in cds]),
+                      None if any(x is None for x in xs) else np.concatenate(xs))
+
+
+def pooled(td: TaskData) -> tuple:
+    """(pooled train, pooled test) over all clients of a TaskData."""
+    return concat(list(td.train.values())), concat(list(td.test.values()))
+
+
+def from_partition(schema: TaskSchema, train: ClientData, parts: List[np.ndarray],
+                   test: ClientData, prefix: str = "c") -> TaskData:
+    """Clients c00..c{N-1} hold train[parts[i]]; evaluation is on the pooled test set,
+    stored under the single key "pooled"."""
+    w = len(str(len(parts) - 1))
+    tr = {f"{prefix}{i:0{w}d}": subset(train, p) for i, p in enumerate(parts)}
+    return TaskData(schema, tr, {"pooled": test})

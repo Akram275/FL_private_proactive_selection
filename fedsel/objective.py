@@ -8,11 +8,11 @@ tables, projects every union table onto the simplex, and evaluates
            + w_dir  * mean_{S}     I_W(S; T)            (direct bias)
            + w_prx  * mean_{S, X}  I_W(S; X)            (proxy bias)
            + w_het  * mean_{X}     I_W(C; X, T)         (heterogeneity, generalized JSD)
-           + w_rep  * mean_{X}     KL(P_W(X,T) || P_all(X,T))   (representativeness, optional)
+           + w_rep  * mean_{X}     KL(P_W(X,T) || P_all(X,T))   (representativeness)
 
 with X ranging over the non-sensitive released features, S over the sensitive
-attributes, T the label and C the client index inside W. All weights default to 1
-(w_rep to 0), and every term is a *mean* over its pairs, so that the terms live on
+attributes, T the label and C the client index inside W. All weights default to 1,
+and every term is a *mean* over its pairs, so that the terms live on
 the same scale whatever the number of features (the fitted weights of the original
 submission are dropped).
 
@@ -27,6 +27,12 @@ joint distributions, which splits into covariate shift and concept shift. Two
 federations with the same pooled tables but different partitions receive the same
 value of every other term but different heterogeneity (NDSS review D, W1). The
 per-client entropies are computed once from each client's own noisy (X, T) table.
+
+Representativeness. The bias and heterogeneity terms are dependence measures, which a
+federation with a (nearly) constant label minimises trivially. Under strong label skew
+(Dirichlet alpha = 0.1 on ACSIncome) the objective without this term selects a
+federation with 99% positive labels. KL(P_W || P_all), with P_all the pooled noisy
+tables of all candidates, anchors the federation to the population it should serve.
 """
 from __future__ import annotations
 
@@ -52,7 +58,7 @@ class Weights:
     dir: float = 1.0
     prx: float = 1.0
     het: float = 1.0
-    rep: float = 0.0
+    rep: float = 1.0
 
     def as_dict(self) -> Dict[str, float]:
         return {t: getattr(self, t) for t in TERMS}

@@ -152,10 +152,16 @@ class TaskSchema:
     sensitive: List[str] = field(default_factory=lambda: ["SEX", "RAC1P"])
     target: str = "label"
     domain: str = "coarse"
+    custom_specs: Optional[Dict[str, VarSpec]] = None   # non-ACS datasets
+    input_dim: Optional[int] = None                     # set when clients carry model inputs
 
     @property
     def specs(self) -> Dict[str, VarSpec]:
-        return DOMAINS[self.domain]
+        return self.custom_specs if self.custom_specs is not None else DOMAINS[self.domain]
+
+    @property
+    def n_classes(self) -> int:
+        return self.specs[self.target].size
 
     @property
     def variables(self) -> List[str]:
@@ -171,6 +177,16 @@ class TaskSchema:
     def encode(self, df) -> np.ndarray:
         """DataFrame with raw ACS columns + 'label' -> int codes [n, V]."""
         return np.stack([self.specs[v].encode(df[v].to_numpy()) for v in self.variables], axis=1)
+
+
+def label_spec(n_classes: int) -> VarSpec:
+    return VarSpec("label", codes=[float(c) for c in range(n_classes)], has_na=False)
+
+
+def quantile_spec(name: str, public_values: np.ndarray, bins: int) -> VarSpec:
+    """Binned variable whose edges are quantiles of *public* auxiliary data."""
+    qs = np.quantile(public_values, np.linspace(0, 1, bins + 1)[1:-1])
+    return VarSpec(name, edges=[float(q) for q in qs], lower=-np.inf, has_na=False)
 
 
 def task_schema(task: str, sensitive: Optional[List[str]] = None,

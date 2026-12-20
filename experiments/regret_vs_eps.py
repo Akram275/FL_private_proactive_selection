@@ -27,7 +27,7 @@ torch.set_num_threads(a.threads)
 td = load_task(a.task, domain=a.domain); sch = td.schema
 codes = {s: d.codes for s, d in td.train.items()}
 lay = layout_for(sch, a.pairs)
-variants = {"full": Weights(), "no_het": Weights(het=0), "het_only": Weights(0, 0, 0, 0, 1)}
+variants = {"full": Weights(), "no_het": Weights(het=0), "het_only": Weights(0, 0, 0, 0, 1, 0)}
 rng = np.random.default_rng(0)
 rand = np.stack([np.sort(rng.choice(50, a.k, replace=False)) for _ in range(2000)])
 rows = []

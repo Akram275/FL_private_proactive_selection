@@ -52,13 +52,21 @@ class FLConfig:
     weighting: str = "size"          # size | uniform aggregation weights
 
 
+def _loss(net: FlatMLP, logits: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """Per-sample loss: BCE for one logit, cross-entropy otherwise (y holds class ids)."""
+    if net.d_out == 1:
+        return F.binary_cross_entropy_with_logits(logits, y, reduction="none")
+    return F.cross_entropy(logits.reshape(-1, net.d_out), y.reshape(-1).long(),
+                           reduction="none").reshape(y.shape)
+
+
 def _per_sample_grads(net: FlatMLP, theta: torch.Tensor, X: torch.Tensor, y: torch.Tensor,
                       mask: torch.Tensor) -> torch.Tensor:
     """theta [C,P], X [C,B,d], y/mask [C,B] -> per-sample grads [C,B,P] (0 where masked)."""
     from torch.func import grad, vmap
 
     def loss_one(th, xb, yb):
-        return F.binary_cross_entropy_with_logits(net.forward(th, xb[None])[0], yb)
+        return _loss(net, net.forward(th, xb[None])[0][None], yb[None])[0]
 
     per_client = vmap(grad(loss_one), in_dims=(None, 0, 0))          # over samples
     g = vmap(per_client, in_dims=(0, 0, 0))(theta, X, y)              # over clients
@@ -88,7 +96,8 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
     groups = {a: np.concatenate([td.test[s].codes[:, sch.features.index(a)] for s in eval_states])
               for a in sch.sensitive}
 
-    net = FlatMLP(cfg.arch, model_dim(sch))
+    n_cls = sch.n_classes
+    net = FlatMLP(cfg.arch, model_dim(sch), 1 if n_cls == 2 else n_cls)
     x = net.init(gen, dev)
     P, Ncl = net.P, len(federation)
     c_glob = torch.zeros(P, device=dev, dtype=torch.float32)
@@ -99,8 +108,9 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
     participation = np.zeros(Ncl, dtype=int)
 
     def predict(vec):
+        act = torch.sigmoid if net.d_out == 1 else (lambda z: torch.softmax(z, -1))
         with torch.no_grad():
-            return torch.cat([torch.sigmoid(net.forward(vec, Xte[i:i + 262144]))
+            return torch.cat([act(net.forward(vec, Xte[i:i + 262144]))
                               for i in range(0, len(Xte), 262144)]).cpu().numpy()
 
     for r in range(cfg.rounds):
@@ -125,8 +135,7 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
             Xb, yb = Xall[idx], yall[idx]
             if mask is None:
                 th = theta.detach().requires_grad_(True)
-                losses = F.binary_cross_entropy_with_logits(net.forward(th, Xb), yb,
-                                                            reduction="none").mean(1)
+                losses = _loss(net, net.forward(th, Xb), yb).mean(1)
                 (g,) = torch.autograd.grad(losses.sum(), th)
                 loss_acc += losses.detach()
             else:
@@ -136,7 +145,7 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
                 noise = torch.randn(C, P, generator=gen, device=dev, dtype=torch.float32) * cfg.dp_noise * cfg.dp_clip
                 g = (ps.sum(1) + noise) / cfg.batch
                 with torch.no_grad():
-                    l = F.binary_cross_entropy_with_logits(net.forward(theta, Xb), yb, reduction="none")
+                    l = _loss(net, net.forward(theta, Xb), yb)
                     loss_acc += (l * mask).sum(1) / mask.sum(1).clamp(min=1)
             if cfg.algorithm == "fedprox":
                 g = g + cfg.mu * (theta - x)
@@ -166,7 +175,7 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
 
     prob = predict(x)
     final = evaluate(prob, yte, groups)
-    pred = prob >= 0.5
+    pred = (prob >= 0.5).astype(int) if prob.ndim == 1 else prob.argmax(1)
     per_state = {s: float((pred[st_te == i] == yte[st_te == i]).mean()) for i, s in enumerate(eval_states)}
     return {"final": final, "history": history, "per_state_acc": per_state,
             "participation": participation.tolist(), "federation": list(federation),

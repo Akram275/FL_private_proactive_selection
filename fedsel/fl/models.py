@@ -11,12 +11,14 @@ ARCHS = {
     "logreg": [],
     "mlp": [64, 32],          # default architecture of the paper
     "mlp_wide": [256, 128],
+    "mlp_img": [256],         # head on frozen image embeddings / pixels
 }
 
 
 class FlatMLP:
-    def __init__(self, arch: str, d_in: int):
-        self.dims: List[int] = [d_in] + ARCHS[arch] + [1]
+    def __init__(self, arch: str, d_in: int, d_out: int = 1):
+        self.d_out = d_out
+        self.dims: List[int] = [d_in] + ARCHS[arch] + [d_out]
         self.shapes = []
         for a, b in zip(self.dims[:-1], self.dims[1:]):
             self.shapes += [(a, b), (b,)]
@@ -34,7 +36,8 @@ class FlatMLP:
         return torch.cat(out)
 
     def forward(self, theta: torch.Tensor, X: torch.Tensor) -> torch.Tensor:
-        """theta [C, P], X [C, B, d] -> logits [C, B]. theta [P] and X [B, d] also work."""
+        """theta [C, P], X [C, B, d] -> logits [C, B] (d_out = 1) or [C, B, d_out].
+        theta [P] and X [B, d] also work."""
         single = theta.dim() == 1
         if single:
             theta, X = theta[None], X[None]
@@ -48,5 +51,5 @@ class FlatMLP:
             h = torch.baddbmm(bias.unsqueeze(1), h, W)
             if l < L - 1:
                 h = torch.relu(h)
-        out = h.squeeze(-1)
+        out = h.squeeze(-1) if self.d_out == 1 else h
         return out[0] if single else out

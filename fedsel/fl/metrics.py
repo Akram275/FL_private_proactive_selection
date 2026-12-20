@@ -16,8 +16,19 @@ def _rate(mask: np.ndarray, pred: np.ndarray) -> float:
 
 def evaluate(prob: np.ndarray, y: np.ndarray, groups: Dict[str, np.ndarray],
              min_group: int = 100) -> Dict[str, float]:
-    pred = (prob >= 0.5).astype(np.int64)
     y = y.astype(np.int64)
+    if prob.ndim == 2:   # multi-class: accuracy, balanced accuracy, worst-class recall
+        pred = prob.argmax(1)
+        rec = [float((pred[y == c] == c).mean()) for c in np.unique(y)]
+        out = {"acc": float((pred == y).mean()), "bal_acc": float(np.mean(rec)),
+               "worst_class_recall": float(np.min(rec))}
+        for name, g in groups.items():
+            accs = [float((pred[g == v] == y[g == v]).mean()) for v in np.unique(g)
+                    if (g == v).sum() >= min_group]
+            out[f"acc_gap_{name}"] = float(max(accs) - min(accs)) if accs else np.nan
+            out[f"worst_acc_{name}"] = float(min(accs)) if accs else np.nan
+        return out
+    pred = (prob >= 0.5).astype(np.int64)
     tpr = _rate(y == 1, pred)
     tnr = 1 - _rate(y == 0, pred)
     out = {"acc": float((pred == y).mean()), "bal_acc": 0.5 * (tpr + tnr),
