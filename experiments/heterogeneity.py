@@ -47,6 +47,12 @@ torch.set_num_threads(a.threads)
 os.makedirs(a.out, exist_ok=True)
 tag = f"{a.dataset.replace(':', '-')}_{a.regime.replace(':', '-')}_N{a.N}_k{a.k}_eps{a.eps}"
 outf = os.path.join(a.out, tag + ".jsonl")
+lock = outf + ".lock"   # one runner per regime: parallel sweeps skip a regime another runner owns
+try:
+    os.close(os.open(lock, os.O_CREAT | os.O_EXCL))
+except FileExistsError:
+    print(f"{tag}: locked by another runner, skipping", flush=True)
+    raise SystemExit(0)
 done = set()
 if os.path.exists(outf):
     done = {json.loads(l)["run_id"] for l in open(outf)}
