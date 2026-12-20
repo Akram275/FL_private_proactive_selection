@@ -2,6 +2,34 @@
 
 **Federated learning with privacy-aware, MI-driven client selection using differential privacy.**
 
+> **Revision in progress (branch `tmlr-revision`).** The package [`fedsel/`](fedsel/) is a
+> PyTorch reimplementation of the whole pipeline that supersedes the TensorFlow scripts
+> below. Main changes: fixed public domains (identical table shapes for every client),
+> exact analytic-Gaussian calibration and mu-GDP accounting, aggregate-then-project
+> post-processing, a heterogeneity term (generalized JSD = I(C; X, T)) in the objective,
+> unit weights instead of fitted ones, vectorised search (local search, SA, exhaustive),
+> fixed per-state held-out splits, seeded everything, and a batched FL layer (FedAvg,
+> FedProx, SCAFFOLD, FedAdam, DP-SGD, reactive selectors).
+>
+> ```bash
+> pip install -r requirements-torch.txt
+> python -m pytest -q tests                      # unit tests (DP, MI, objective, FL)
+> python experiments/regret_vs_eps.py --task ACSIncome
+> python experiments/phase0.py --task ACSIncome --k 5 --eps 1
+> ```
+> ACS files are read from `$FEDSEL_DATA` (default `../data`, folktables layout).
+>
+> | Module | Content |
+> |---|---|
+> | `fedsel/domains.py` | public discretisation of every ACS variable (coarse / fine) |
+> | `fedsel/dp.py` | analytic Gaussian calibration, mu-GDP, optimal-attack curves, PLD composition with DP-SGD |
+> | `fedsel/tables.py` | table layout, client counts, seeded per-client release |
+> | `fedsel/mi.py` | batched entropy / MI, simplex projection, linearised variance, second-order bias |
+> | `fedsel/objective.py` | PFL with heterogeneity and representativeness terms, noise std via autograd |
+> | `fedsel/search.py` | simulated annealing, local search, exhaustive search |
+> | `fedsel/data.py` | ACS loading, fixed train/test split per state, model inputs |
+> | `fedsel/fl/` | batched functional MLPs, FL algorithms, DP-SGD, selectors, fairness metrics |
+
 This repository contains the full pipeline accompanying the paper:
 
 > *Choose Wisely and Privately: Proactive Client Selection for Fair and Efficient Federated Learning*

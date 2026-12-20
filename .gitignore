@@ -48,3 +48,6 @@ Thumbs.db
 
 # CodeCarbon emissions tracking (embeds precise machine geolocation)
 emissions.csv
+
+# fedsel outputs
+results/

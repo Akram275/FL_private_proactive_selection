@@ -1,0 +1,10 @@
+# Requirements of the PyTorch package `fedsel/` (revision for TMLR).
+# The legacy TensorFlow pipeline keeps using requirements.txt.
+numpy>=1.24
+pandas>=2.0
+scipy>=1.11
+scikit-learn>=1.3
+torch>=2.2
+folktables>=0.0.12
+dp-accounting>=0.4
+pytest>=7
