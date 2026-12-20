@@ -7,7 +7,7 @@ tables, projects every union table onto the simplex, and evaluates
            + w_red  * mean_{X<X'}  I_W(X; X')           (feature redundancy)
            + w_dir  * mean_{S}     I_W(S; T)            (direct bias)
            + w_prx  * mean_{S, X}  I_W(S; X)            (proxy bias)
-           + w_het  * mean_{X}     I_W(C; X, T)         (heterogeneity, generalized JSD)
+           + w_het  * mean_{X}     I_W(C; X, T) / H_W(X, T)   (heterogeneity, normalized JSD)
            + w_rep  * mean_{X}     KL(P_W(X,T) || P_all(X,T))   (representativeness)
 
 with X ranging over the non-sensitive released features, S over the sensitive
@@ -27,6 +27,13 @@ joint distributions, which splits into covariate shift and concept shift. Two
 federations with the same pooled tables but different partitions receive the same
 value of every other term but different heterogeneity (NDSS review D, W1). The
 per-client entropies are computed once from each client's own noisy (X, T) table.
+
+With het_norm="entropy" (default) each pair's JSD is divided by H_W(X, T), i.e. the
+heterogeneity is Theil's uncertainty coefficient U(X,T | C), the fraction of the
+federation's (X, T) uncertainty explained by client identity, in [0, 1]. The raw JSD grows
+with the number of label classes (up to log k), and on CIFAR-10 with Dirichlet 0.1 label
+skew it outweighs the representativeness term, so the selection prefers homogeneous
+federations that miss classes. het_norm="none" recovers the raw JSD.
 
 Representativeness. The bias and heterogeneity terms are dependence measures, which a
 federation with a (nearly) constant label minimises trivially. Under strong label skew
@@ -67,7 +74,11 @@ class Weights:
 class Objective:
     def __init__(self, release: Release, schema: TaskSchema, weights: Optional[Weights] = None,
                  use_exact: bool = False, device: str = "cpu", dtype=torch.float64,
-                 client_entropy: str = "plugin", boot_reps: int = 50, boot_seed: int = 0):
+                 client_entropy: str = "plugin", boot_reps: int = 50, boot_seed: int = 0,
+                 het_norm: str = "entropy"):
+        if het_norm not in ("entropy", "none"):
+            raise ValueError(f"het_norm must be 'entropy' or 'none', got {het_norm!r}")
+        self.het_norm = het_norm
         self.release, self.schema = release, schema
         self.w = weights or Weights()
         self.device, self.dtype = device, dtype
@@ -157,7 +168,10 @@ class Objective:
         if self.w.het != 0:
             H_W = torch.stack([M.entropy(cache[m].reshape(B, -1)) for m in self.het_tables], 1)
             pi = n_hat / n_hat.sum(1, keepdim=True)
-            out["het"] = (H_W - (pi.unsqueeze(-1) * H_cl).sum(1)).mean(1)
+            jsd = H_W - (pi.unsqueeze(-1) * H_cl).sum(1)                       # [B, |X|]
+            if self.het_norm == "entropy":
+                jsd = jsd / H_W.clamp_min(1e-12)
+            out["het"] = jsd.mean(1)
         else:
             out["het"] = torch.zeros(B, dtype=Vs.dtype, device=Vs.device)
         if self.w.rep != 0:
