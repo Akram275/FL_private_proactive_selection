@@ -23,6 +23,7 @@ ap.add_argument("--pairs", default="all")
 ap.add_argument("--threads", type=int, default=32)
 ap.add_argument("--out", default="results")
 ap.add_argument("--het_norm", default="entropy", choices=["entropy", "none"])
+ap.add_argument("--rep_dir", default="reverse", choices=["reverse", "forward"])
 a = ap.parse_args()
 torch.set_num_threads(a.threads)
 td = load_task(a.task, domain=a.domain); sch = td.schema
@@ -34,7 +35,7 @@ rand = np.stack([np.sort(rng.choice(50, a.k, replace=False)) for _ in range(2000
 rows = []
 ref = make_release(codes, lay, 1.0, seed=0)          # exact tables are seed-independent
 for vname, w in variants.items():
-    ex = Objective(ref, sch, w, use_exact=True, het_norm=a.het_norm)
+    ex = Objective(ref, sch, w, use_exact=True, het_norm=a.het_norm, rep_dir=a.rep_dir)
     opt = local_search(ex, 50, a.k, seed=0, restarts=20)
     spread = float(np.std(ex(rand)))
     for eps in a.eps:
@@ -44,7 +45,7 @@ for vname, w in variants.items():
             for ce in ["plugin", "boot"]:
                 if vname == "no_het" and ce == "boot":
                     continue
-                no = Objective(rel, sch, w, client_entropy=ce, het_norm=a.het_norm)
+                no = Objective(rel, sch, w, client_entropy=ce, het_norm=a.het_norm, rep_dir=a.rep_dir)
                 r = local_search(no, 50, a.k, seed=seed, restarts=10)
                 val = float(ex(r.best[None])[0])
                 rows.append(dict(task=a.task, variant=vname, client_entropy=ce, eps=eps, seed=seed,
@@ -55,4 +56,4 @@ for vname, w in variants.items():
                                  optimum=" ".join(STATES[i] for i in opt.best)))
                 print(rows[-1], flush=True)
 os.makedirs(a.out, exist_ok=True)
-pd.DataFrame(rows).to_csv(os.path.join(a.out, f"regret_{a.task}_{a.domain}_{a.pairs}_het-{a.het_norm}.csv"), index=False)
+pd.DataFrame(rows).to_csv(os.path.join(a.out, f"regret_{a.task}_{a.domain}_{a.pairs}_het-{a.het_norm}_rep-{a.rep_dir}.csv"), index=False)

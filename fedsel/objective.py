@@ -8,7 +8,7 @@ tables, projects every union table onto the simplex, and evaluates
            + w_dir  * mean_{S}     I_W(S; T)            (direct bias)
            + w_prx  * mean_{S, X}  I_W(S; X)            (proxy bias)
            + w_het  * mean_{X}     I_W(C; X, T) / H_W(X, T)   (heterogeneity, normalized JSD)
-           + w_rep  * mean_{X}     KL(P_W(X,T) || P_all(X,T))   (representativeness)
+           + w_rep  * mean_{X}     KL(P_all(X,T) || P~_W(X,T))  (representativeness, coverage)
 
 with X ranging over the non-sensitive released features, S over the sensitive
 attributes, T the label and C the client index inside W. All weights default to 1,
@@ -35,7 +35,8 @@ with the number of label classes (up to log k), and on CIFAR-10 with Dirichlet 0
 skew it outweighs the representativeness term, so the selection prefers homogeneous
 federations that miss classes. het_norm="none" recovers the raw JSD.
 
-Representativeness direction. rep_dir="forward" (default so far) is KL(P_W || P_all), which
+Representativeness direction. rep_dir="reverse" (default, frozen 2026-12-21) is the coverage
+form below. rep_dir="forward" is KL(P_W || P_all), kept for the ablation, which
 charges only log(1/(1-q)) for a federation that misses a cell of population mass q.
 rep_dir="reverse" is the coverage form KL(P_all || P~_W) with Krichevsky-Trofimov smoothing of
 the union counts, which grows like q log(q n_W) for a missed cell and therefore keeps clients
@@ -81,7 +82,7 @@ class Objective:
     def __init__(self, release: Release, schema: TaskSchema, weights: Optional[Weights] = None,
                  use_exact: bool = False, device: str = "cpu", dtype=torch.float64,
                  client_entropy: str = "plugin", boot_reps: int = 50, boot_seed: int = 0,
-                 het_norm: str = "entropy", rep_dir: str = "forward"):
+                 het_norm: str = "entropy", rep_dir: str = "reverse"):
         if het_norm not in ("entropy", "none"):
             raise ValueError(f"het_norm must be 'entropy' or 'none', got {het_norm!r}")
         if rep_dir not in ("forward", "reverse"):

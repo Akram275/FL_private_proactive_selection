@@ -36,7 +36,7 @@ ap.add_argument("--pairs", default="all")
 ap.add_argument("--reactive", nargs="*", default=["fedprox", "scaffold", "ucb", "fedsampling", "threshold"])
 ap.add_argument("--device", default="cpu")
 ap.add_argument("--threads", type=int, default=8)
-ap.add_argument("--out", default="results/phase0")
+ap.add_argument("--out", default="results/phase0_v2")
 a = ap.parse_args()
 torch.set_num_threads(a.threads)
 os.makedirs(a.out, exist_ok=True)
@@ -54,12 +54,12 @@ sigma = dp.calibrate_sigma(a.eps, a.delta, lay.M)
 
 arms = []   # (arm, federation indices, release_seed, objective info)
 ref = make_release(codes, lay, 1.0, seed=0)
-ex_obj = Objective(ref, sch, use_exact=True, het_norm="none")
+ex_obj = Objective(ref, sch, use_exact=True)   # frozen objective (defaults)
 w_ex = local_search(ex_obj, 50, a.k, seed=0, restarts=20).best
 arms.append(("pfl_exact", w_ex, 0))
 for rs in range(1, a.release_seeds + 1):
     rel = make_release(codes, lay, sigma, seed=rs, keep_exact=False)
-    w = local_search(Objective(rel, sch, het_norm="none"), 50, a.k, seed=rs, restarts=20).best
+    w = local_search(Objective(rel, sch), 50, a.k, seed=rs, restarts=20).best
     arms.append(("pfl", w, rs))
     w2 = local_search(Objective(rel, sch, Weights(het=0)), 50, a.k, seed=rs, restarts=20).best
     arms.append(("pfl_nohet", w2, rs))
