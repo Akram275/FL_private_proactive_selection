@@ -9,6 +9,16 @@ uses the fixed held-out split of every state (CODE_REVIEW B2).
 All participating clients step together: their parameters form one [C, P] tensor and
 their minibatches one [C, B, d] tensor.
 
+FairFed (Ezzeldin et al., AAAI 2023): the aggregation weight of client i starts at n_i / n and
+moves by -beta (D_i - mean_j D_j) every round, where D_i = |EOD_global - EOD_i| compares the
+equal-opportunity difference of the global model on the client's data with that on the union of
+the participating clients (computed from aggregated group counts), then is clipped at 0 and
+normalized.
+FedFB (Zeng et al., 2021), equal-opportunity version: FairBatch in FL. The server keeps one weight
+lambda_s per sensitive group for the positive records, every client weights the loss of its positive
+records of group s by lambda_s, and the server moves lambda_s by alpha (L_s - mean L) / mean L from
+the aggregated group losses of the positive records, then renormalizes to mean 1.
+
 DP-SGD (record-level, inside every client): Poisson subsampling with rate q = B / n_i
 (implemented exactly as a Binomial(n_i, q) batch size followed by a uniform subset),
 per-sample clipping to norm `dp_clip`, Gaussian noise of std dp_noise * dp_clip on the
@@ -50,6 +60,10 @@ class FLConfig:
     eval_every: int = 10
     device: str = "cpu"
     weighting: str = "size"          # size | uniform aggregation weights
+    fair: Optional[str] = None       # None | fairfed | fedfb (binary tasks, no DP-SGD)
+    fair_attr: Optional[str] = None  # sensitive attribute (default: first of the schema)
+    fair_beta: float = 1.0           # FairFed weight-update step
+    fair_alpha: float = 0.05         # FedFB group-weight step
 
 
 def _loss(net: FlatMLP, logits: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
@@ -104,6 +118,39 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
     c_loc = torch.zeros(Ncl, P, device=dev, dtype=torch.float32)
     m_ad = torch.zeros_like(c_glob); v_ad = torch.zeros_like(c_glob)
     sel = make_selector(cfg.selector, Ncl, cfg.per_round or Ncl, rng, sizes)
+    if cfg.fair is not None:
+        if cfg.dp_noise is not None or n_cls != 2:
+            raise ValueError("fair aggregation is implemented for binary tasks without DP-SGD")
+        fa = cfg.fair_attr or sch.sensitive[0]
+        s_codes = np.concatenate([td.train[s].codes[:, sch.features.index(fa)] for s in federation])
+        g_vals = np.unique(s_codes)
+        sall = torch.as_tensor(np.searchsorted(g_vals, s_codes), device=dev)       # group index per record
+        G = len(g_vals)
+        lam = torch.ones(G, device=dev)                  # FedFB group weights (positive records)
+        omega = (n.to(torch.float32) / n.sum()).clone()  # FairFed aggregation weights
+        cl_of = torch.repeat_interleave(torch.arange(Ncl, device=dev), n)
+
+        def group_stats(vec):
+            """Per client and group: (#positives, #true positives, loss sum on positives)."""
+            with torch.no_grad():
+                logit = torch.cat([net.forward(vec[None], Xall[i:i + 262144][None])[0]
+                                   for i in range(0, len(yall), 262144)])
+                loss = F.binary_cross_entropy_with_logits(logit, yall, reduction="none")
+                pos = yall > 0.5
+                key = cl_of * G + sall
+                P_ = torch.zeros(Ncl * G, device=dev).index_add_(0, key[pos], torch.ones(int(pos.sum()), device=dev))
+                TP = torch.zeros(Ncl * G, device=dev).index_add_(0, key[pos], (logit[pos] > 0).float())
+                L_ = torch.zeros(Ncl * G, device=dev).index_add_(0, key[pos], loss[pos])
+            return P_.view(Ncl, G), TP.view(Ncl, G), L_.view(Ncl, G)
+
+        def eod(P_, TP):
+            """Signed TPR difference for two groups (as in FairFed), max-min gap otherwise."""
+            tpr = TP / P_.clamp(min=1)
+            ok = P_ > 0
+            if G == 2:
+                return torch.where(ok.all(-1), tpr[:, 1] - tpr[:, 0], torch.zeros_like(tpr[:, 0]))
+            return (torch.where(ok, tpr, -torch.inf).max(-1).values
+                    - torch.where(ok, tpr, torch.inf).min(-1).values).nan_to_num(0.0)
     history: List[Dict] = []
     participation = np.zeros(Ncl, dtype=int)
 
@@ -135,7 +182,10 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
             Xb, yb = Xall[idx], yall[idx]
             if mask is None:
                 th = theta.detach().requires_grad_(True)
-                losses = _loss(net, net.forward(th, Xb), yb).mean(1)
+                losses = _loss(net, net.forward(th, Xb), yb)
+                if cfg.fair == "fedfb":
+                    losses = losses * torch.where(yb > 0.5, lam[sall[idx]], torch.ones_like(yb))
+                losses = losses.mean(1)
                 (g,) = torch.autograd.grad(losses.sum(), th)
                 loss_acc += losses.detach()
             else:
@@ -154,6 +204,12 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
             theta = theta.detach() - cfg.lr * g
         delta = theta - x                                                    # [C, P]
         w = n[ch].to(torch.float32) if cfg.weighting == "size" else torch.ones(C, device=dev)
+        if cfg.fair == "fairfed":
+            P_, TP, _ = group_stats(x)
+            d_loc = (eod(P_[ch], TP[ch]) - eod(P_[ch].sum(0, keepdim=True), TP[ch].sum(0, keepdim=True))).abs()
+            om = omega[ch] - cfg.fair_beta * (d_loc - d_loc.mean())
+            omega[ch] = om.clamp(min=0)
+            w = omega[ch] if float(omega[ch].sum()) > 0 else w
         w = w / w.sum()
         dx = (w[:, None] * delta).sum(0)
         if cfg.algorithm == "scaffold":
@@ -166,6 +222,13 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
             x = x + cfg.server_lr * m_ad / (v_ad.sqrt() + cfg.adam_tau)
         else:
             x = x + cfg.server_lr * dx
+        if cfg.fair == "fedfb":
+            P_, _, L_ = group_stats(x)
+            Lg = L_[ch].sum(0) / P_[ch].sum(0).clamp(min=1)
+            has = P_[ch].sum(0) > 0
+            Lm = Lg[has].mean()
+            lam = torch.where(has, (lam + cfg.fair_alpha * (Lg - Lm) / Lm.clamp(min=1e-8)).clamp(min=0.05), lam)
+            lam = lam / lam[has].mean()
         losses_d = {c: float(v) / cfg.local_steps for c, v in zip(chosen, loss_acc.cpu())}
         sel.update(chosen, losses_d)
         if (r + 1) % cfg.eval_every == 0 or r + 1 == cfg.rounds:
@@ -177,6 +240,9 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
     final = evaluate(prob, yte, groups)
     pred = (prob >= 0.5).astype(int) if prob.ndim == 1 else prob.argmax(1)
     per_state = {s: float((pred[st_te == i] == yte[st_te == i]).mean()) for i, s in enumerate(eval_states)}
-    return {"final": final, "history": history, "per_state_acc": per_state,
+    fair_state = {}
+    if cfg.fair is not None:
+        fair_state = {"groups": [int(v) for v in g_vals], "lambda": lam.tolist(), "omega": omega.tolist()}
+    return {"final": final, "history": history, "per_state_acc": per_state, "fair_state": fair_state,
             "participation": participation.tolist(), "federation": list(federation),
             "config": asdict(cfg), "seed": seed, "seconds": time.time() - t0}

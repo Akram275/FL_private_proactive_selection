@@ -44,7 +44,8 @@ def load(ds, reg):
     g = collections.defaultdict(lambda: collections.defaultdict(list))
     for l in open(f):
         r = json.loads(l)
-        g[r["arm"]][tuple(r["federation"])].append(r)
+        if r.get("fl", "fedavg") == "fedavg":     # fairness-aware retrainings are reported separately
+            g[r["arm"]][tuple(r["federation"])].append(r)
     return g
 
 
@@ -149,3 +150,33 @@ for arm, lab in [ARMS[0], ARMS[5], ARMS[6], ARMS[7]]:
     L.append(lab + " & " + " & ".join(cell(GI[x], arm, "bal_acc") for x in IMG) + r"\\")
 L += [r"\bottomrule", r"\end{tabular}"]
 write("het_ablation_img.tex", L)
+
+# 5) selection baselines in the controlled regimes: balanced accuracy, one block per dataset
+BL_REG = [("label skew $\\alpha=0.1$", "label-0.1"), ("$0.5$", "label-0.5"), ("$1$", "label-1"), ("$5$", "label-5"),
+          ("feature", "feature"), ("quantity", "quantity-1"), ("IID", "iid"), ("+label out.", "outliers-5-label"),
+          ("+group out.", "outliers-5-group")]
+BL_ARMS = [(a.sel, "PFL ($\\eps_1=1$)"), ("grad_dp", "Gradient alignment (DP)"), ("divfl_dp", "DivFL (DP)"),
+           ("fedbary", "FedBary (no DP)"), ("gtg", "GTG-Shapley (oracle)"), ("random", "random")]
+
+
+def regime_tag(d, short):
+    for _, tags in REGIMES:
+        t = tags.get(d)
+        if t and (t == short or (short in ("feature", "outliers-5-group") and t.startswith(short))):
+            return t
+    return None
+
+
+L = [r"\begin{tabular}{ll" + "c" * len(BL_REG) + "}", r"\toprule",
+     r"& & \multicolumn{4}{c}{label skew} & & & & \multicolumn{2}{c}{IID +}\\",
+     r"\cmidrule(lr){3-6}\cmidrule(lr){10-11}",
+     r"Data & Selection & $\alpha=0.1$ & $0.5$ & $1$ & $5$ & feature & quantity & IID & label out. & group out.\\"]
+for d in DS:
+    L.append(r"\midrule")
+    G5 = {s: (load(d, regime_tag(d, s)) if regime_tag(d, s) else None) for _, s in BL_REG}
+    for i, (arm, lab) in enumerate(BL_ARMS):
+        first = rf"\multirow{{{len(BL_ARMS)}}}{{*}}{{{DS[d][1]}}}" if i == 0 else ""
+        L.append(first + " & " + lab + " & " + " & ".join(cell(G5[s], arm, "bal_acc") if G5[s] else ""
+                                                       for _, s in BL_REG) + r"\\")
+L += [r"\bottomrule", r"\end{tabular}"]
+write("het_baselines.tex", L)
