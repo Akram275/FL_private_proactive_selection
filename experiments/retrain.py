@@ -90,7 +90,10 @@ try:
             cfg = FLConfig(rounds=a.rounds, device=a.device, class_weight=a.class_weight, **defaults, **extra)
             res = run_fl(td, r["federation"], cfg, seed=1000 * r["train_seed"] + r["release_seed"],
                          eval_states=eval_states)
-            rec = {k: v for k, v in r.items() if not k.startswith("final_") and k not in ("history", "seconds")}
+            rec = {k: v for k, v in r.items()
+                   if not k.startswith("final_") and k not in ("history", "seconds", "per_state_acc")}
+            if "per_state_acc" in r:                    # recomputed, never copied from the source run
+                rec["per_state_acc"] = res["per_state_acc"]
             rec.update(class_weight=a.class_weight, **{f"final_{key}": v for key, v in res["final"].items()},
                        history=res["history"], seconds=res["seconds"])
             with open(outf, "a") as f:
