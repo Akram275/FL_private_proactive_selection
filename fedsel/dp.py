@@ -117,6 +117,28 @@ def compose_with_dpsgd(mu_selection: float, noise_multiplier: float, sampling_ra
     return float(acc.get_epsilon(delta))
 
 
+def dpsgd_eps(noise_multiplier: float, sampling_rate: float, steps: int, delta: float) -> float:
+    """Epsilon (at delta) of DP-SGD alone (Poisson sampling, Gaussian noise), PLD accounting."""
+    return compose_with_dpsgd(0.0, noise_multiplier, sampling_rate, steps, delta)
+
+
+def dpsgd_noise_for(eps: float, delta: float, sampling_rate: float, steps: int, tol: float = 0.01) -> float:
+    """Smallest noise multiplier (up to a relative tolerance tol) such that DP-SGD is (eps, delta)-DP under PLD
+    accounting. Bisection on log(noise), the returned value always satisfies the target."""
+    lo, hi = 0.3, 1.0
+    while dpsgd_eps(hi, sampling_rate, steps, delta) > eps:
+        lo, hi = hi, 2 * hi
+    if dpsgd_eps(lo, sampling_rate, steps, delta) <= eps:
+        return lo
+    while hi / lo > 1 + tol:
+        mid = math.sqrt(lo * hi)
+        if dpsgd_eps(mid, sampling_rate, steps, delta) > eps:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
 def report(eps: float, delta: float, M: int) -> dict:
     s_a = calibrate_sigma(eps, delta, M, "analytic")
     s_r = calibrate_sigma(eps, delta, M, "rdp")

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict, dataclass
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Union
 
 import numpy as np
 import torch
@@ -55,7 +55,8 @@ class FLConfig:
     adam_tau: float = 1e-3
     selector: str = "full"           # per-round participation inside the federation
     per_round: Optional[int] = None  # clients per round (None = all)
-    dp_noise: Optional[float] = None # DP-SGD noise multiplier (None = no DP-SGD)
+    dp_noise: Optional[Union[float, Sequence[float]]] = None  # DP-SGD noise multiplier, one per client
+                                                               # of the federation or shared (None = no DP-SGD)
     dp_clip: float = 1.0
     eval_every: int = 10
     device: str = "cpu"
@@ -127,6 +128,8 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
     c_loc = torch.zeros(Ncl, P, device=dev, dtype=torch.float32)
     m_ad = torch.zeros_like(c_glob); v_ad = torch.zeros_like(c_glob)
     sel = make_selector(cfg.selector, Ncl, cfg.per_round or Ncl, rng, sizes)
+    if cfg.dp_noise is not None:
+        sig = torch.as_tensor(np.broadcast_to(np.asarray(cfg.dp_noise, dtype=np.float32), (Ncl,)).copy(), device=dev)
     if cfg.fair is not None:
         if cfg.dp_noise is not None or n_cls != 2:
             raise ValueError("fair aggregation is implemented for binary tasks without DP-SGD")
@@ -205,7 +208,7 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
                 ps = ps * (cfg.dp_clip / (norms + 1e-12)).clamp(max=1.0)
                 if cw_rec is not None:                # weight after clipping, scaled by the largest weight so
                     ps = ps * (cw_rec[idx] / cw_rec.max())[..., None]   # each record still moves the sum by <= C
-                noise = torch.randn(C, P, generator=gen, device=dev, dtype=torch.float32) * cfg.dp_noise * cfg.dp_clip
+                noise = torch.randn(C, P, generator=gen, device=dev, dtype=torch.float32) * sig[ch, None] * cfg.dp_clip
                 g = (ps.sum(1) + noise) / cfg.batch
                 with torch.no_grad():
                     l = _loss(net, net.forward(theta, Xb), yb)
