@@ -258,9 +258,16 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
     final = evaluate(prob, yte, groups)
     pred = (prob >= 0.5).astype(int) if prob.ndim == 1 else prob.argmax(1)
     per_state = {s: float((pred[st_te == i] == yte[st_te == i]).mean()) for i, s in enumerate(eval_states)}
+
+    def _bal(m):
+        """Balanced accuracy on the records selected by m (mean recall over the classes present)."""
+        return float(np.mean([(pred[m & (yte == c)] == c).mean() for c in np.unique(yte[m])]))
+
+    per_state_bal = {s: _bal(st_te == i) for i, s in enumerate(eval_states)}
     fair_state = {}
     if cfg.fair is not None:
         fair_state = {"groups": [int(v) for v in g_vals], "lambda": lam.tolist(), "omega": omega.tolist()}
-    return {"final": final, "history": history, "per_state_acc": per_state, "fair_state": fair_state,
+    return {"final": final, "history": history, "per_state_acc": per_state, "per_state_bal_acc": per_state_bal,
+            "fair_state": fair_state,
             "participation": participation.tolist(), "federation": list(federation),
             "config": asdict(cfg), "seed": seed, "seconds": time.time() - t0}

@@ -40,6 +40,8 @@ ap.add_argument("--src_file", default=None, help="source file (overrides --sourc
 ap.add_argument("--out_file", default=None, help="output file (overrides --out and the file name)")
 ap.add_argument("--fl", default="fedavg", help="fedavg | all (also the reactive variants of phase0.py)")
 ap.add_argument("--shard", default="0/1", help="i/n: this worker runs the run ids whose hash is i mod n")
+ap.add_argument("--random_train_seeds", type=int, default=None,
+                help="keep only the random federations' runs with train_seed below this (default: all)")
 ap.add_argument("--rounds", type=int, default=100)
 ap.add_argument("--partition_seed", type=int, default=0)
 ap.add_argument("--threads", type=int, default=8)
@@ -65,7 +67,9 @@ try:
     for l in open(src):
         r = json.loads(l)
         if (a.fl == "all" or r.get("fl", "fedavg") == "fedavg") and r["arm"] in keep and r["run_id"] not in done \
-                and zlib.crc32(r["run_id"].encode()) % sn == si:
+                and zlib.crc32(r["run_id"].encode()) % sn == si \
+                and not (r["arm"] == "random" and a.random_train_seeds is not None
+                         and r["train_seed"] >= a.random_train_seeds):
             todo[r["run_id"]] = r
     print(f"{tag}: {len(todo)} trainings to run", flush=True)
     if todo:
@@ -91,9 +95,11 @@ try:
             res = run_fl(td, r["federation"], cfg, seed=1000 * r["train_seed"] + r["release_seed"],
                          eval_states=eval_states)
             rec = {k: v for k, v in r.items()
-                   if not k.startswith("final_") and k not in ("history", "seconds", "per_state_acc")}
+                   if not k.startswith("final_") and k not in ("history", "seconds", "per_state_acc",
+                                                                "per_state_bal_acc")}
             if "per_state_acc" in r:                    # recomputed, never copied from the source run
                 rec["per_state_acc"] = res["per_state_acc"]
+                rec["per_state_bal_acc"] = res["per_state_bal_acc"]
             rec.update(class_weight=a.class_weight, **{f"final_{key}": v for key, v in res["final"].items()},
                        history=res["history"], seconds=res["seconds"])
             with open(outf, "a") as f:
