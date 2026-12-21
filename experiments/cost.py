@@ -82,7 +82,7 @@ for task in a.tasks.split(","):
 
 
 def t(s):
-    return "--" if s is None else (f"{s:.1f} s" if s < 60 else f"{s / 60:.1f} min")
+    return "--" if s is None else (f"{1000 * s:.0f} ms" if s < 1 else f"{s:.1f} s" if s < 60 else f"{s / 60:.1f} min")
 
 
 def n(x):
