@@ -35,6 +35,12 @@ with the number of label classes (up to log k), and on CIFAR-10 with Dirichlet 0
 skew it outweighs the representativeness term, so the selection prefers homogeneous
 federations that miss classes. het_norm="none" recovers the raw JSD.
 
+Representativeness direction. rep_dir="forward" (default so far) is KL(P_W || P_all), which
+charges only log(1/(1-q)) for a federation that misses a cell of population mass q.
+rep_dir="reverse" is the coverage form KL(P_all || P~_W) with Krichevsky-Trofimov smoothing of
+the union counts, which grows like q log(q n_W) for a missed cell and therefore keeps clients
+that hold the only records of a part of the population (outlier clients, 1-class partitions).
+
 Representativeness. The bias and heterogeneity terms are dependence measures, which a
 federation with a (nearly) constant label minimises trivially. Under strong label skew
 (Dirichlet alpha = 0.1 on ACSIncome) the objective without this term selects a
@@ -75,10 +81,12 @@ class Objective:
     def __init__(self, release: Release, schema: TaskSchema, weights: Optional[Weights] = None,
                  use_exact: bool = False, device: str = "cpu", dtype=torch.float64,
                  client_entropy: str = "plugin", boot_reps: int = 50, boot_seed: int = 0,
-                 het_norm: str = "entropy"):
+                 het_norm: str = "entropy", rep_dir: str = "forward"):
         if het_norm not in ("entropy", "none"):
             raise ValueError(f"het_norm must be 'entropy' or 'none', got {het_norm!r}")
-        self.het_norm = het_norm
+        if rep_dir not in ("forward", "reverse"):
+            raise ValueError(f"rep_dir must be 'forward' or 'reverse', got {rep_dir!r}")
+        self.het_norm, self.rep_dir = het_norm, rep_dir
         self.release, self.schema = release, schema
         self.w = weights or Weights()
         self.device, self.dtype = device, dtype
@@ -178,10 +186,16 @@ class Objective:
             kl = []
             for j, m in enumerate(self.het_tables):
                 c = cache[m].reshape(B, -1)
-                p = c / c.sum(-1, keepdim=True).clamp_min(1e-300)
                 q = self.P_all[j]
-                kl.append(torch.where(p > 0, p * (torch.log(p.clamp_min(1e-300))
-                                                  - torch.log(q.clamp_min(1e-300))), 0 * p).sum(-1))
+                if self.rep_dir == "forward":     # KL(P_W || P_all)
+                    p = c / c.sum(-1, keepdim=True).clamp_min(1e-300)
+                    kl.append(torch.where(p > 0, p * (torch.log(p.clamp_min(1e-300))
+                                                      - torch.log(q.clamp_min(1e-300))), 0 * p).sum(-1))
+                else:                             # KL(P_all || P~_W), Krichevsky-Trofimov smoothing
+                    p = (c + 0.5) / (c.sum(-1, keepdim=True) + 0.5 * c.shape[-1])
+                    q = q.expand_as(p)
+                    kl.append(torch.where(q > 0, q * (torch.log(q.clamp_min(1e-300))
+                                                      - torch.log(p)), 0 * q).sum(-1))
             out["rep"] = torch.stack(kl, 1).mean(1)
         else:
             out["rep"] = torch.zeros(B, dtype=Vs.dtype, device=Vs.device)

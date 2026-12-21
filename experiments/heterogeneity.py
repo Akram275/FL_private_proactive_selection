@@ -87,16 +87,20 @@ lay = layout_for(sch, a.pairs)
 sigma = dp.calibrate_sigma(a.eps, a.delta, lay.M)
 ref = make_release(codes, lay, 1.0, seed=0)
 ex = Objective(ref, sch, use_exact=True, het_norm="none")
-ex_hn = Objective(ref, sch, use_exact=True, het_norm="entropy")
+ex_hn = Objective(ref, sch, use_exact=True, het_norm="entropy", rep_dir="forward")
+ex_cov = Objective(ref, sch, use_exact=True, het_norm="entropy", rep_dir="reverse")
 
 arms = [("pfl_exact", local_search(ex, N, a.k, seed=0, restarts=20).best, 0),
-        ("pfl_hn_exact", local_search(ex_hn, N, a.k, seed=0, restarts=20).best, 0)]
+        ("pfl_hn_exact", local_search(ex_hn, N, a.k, seed=0, restarts=20).best, 0),
+        ("pfl_cov_exact", local_search(ex_cov, N, a.k, seed=0, restarts=20).best, 0)]
 for rs in range(1, a.release_seeds + 1):
     rel = make_release(codes, lay, sigma, seed=rs, keep_exact=False)
     arms.append(("pfl", local_search(Objective(rel, sch, het_norm="none"), N, a.k, seed=rs, restarts=20).best, rs))
-    arms.append(("pfl_hn", local_search(Objective(rel, sch, het_norm="entropy"), N, a.k, seed=rs,
+    arms.append(("pfl_hn", local_search(Objective(rel, sch, het_norm="entropy", rep_dir="forward"), N, a.k, seed=rs,
                                         restarts=20).best, rs))
-    arms.append(("pfl_nohet", local_search(Objective(rel, sch, Weights(het=0)), N, a.k, seed=rs,
+    arms.append(("pfl_cov", local_search(Objective(rel, sch, het_norm="entropy", rep_dir="reverse"), N, a.k,
+                                         seed=rs, restarts=20).best, rs))
+    arms.append(("pfl_nohet", local_search(Objective(rel, sch, Weights(het=0), rep_dir="forward"), N, a.k, seed=rs,
                                            restarts=20).best, rs))
 rng = np.random.default_rng(12345)
 for i in range(a.n_random):
