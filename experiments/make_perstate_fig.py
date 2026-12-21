@@ -19,8 +19,8 @@ ap.add_argument("--dir", default="results/phase0_cb_perstate2")
 ap.add_argument("--out", default="../paper/figures/perstate.pdf")
 a = ap.parse_args()
 
-TASKS = [("ACSIncome", "ACSIncome"), ("ACSEmployment", "ACSEmployment"),
-         ("ACSPublicCoverage", "ACSPublicCoverage"), ("ACSTravelTime", "ACSTravelTime")]
+TASKS = [("ACSIncome", "Income"), ("ACSEmployment", "Employment"),
+         ("ACSPublicCoverage", "PublicCoverage"), ("ACSTravelTime", "TravelTime")]
 OUT_C, IN_C = "#257de0", "#f47230"           # categorical slots 1 and 2 of the reference palette
 INK, INK2, GRID, BAND = "#191919", "#666666", "#e5e5e5", "#e8e8e8"
 
@@ -53,8 +53,8 @@ for ax, (task, title) in zip(axes.flat, TASKS):
     summary[task] = dict(n_selected=len(sel), out_mean=out.mean(), out_min=out.min(), out_max=out.max(),
                          frac_out_ge0=float((out >= 0).mean()), worst=worst,
                          in_mean=float(np.mean([d[s] for s in sel])))
-    ax.text(0.02, 0.96, f"never selected: mean {out.mean():+.2f} pt", transform=ax.transAxes, va="top",
-            ha="left", color=INK, fontsize=7)
+    ax.text(1.0, 1.02, f"never selected: mean {out.mean():+.2f} pt".replace("-", "\u2212"), transform=ax.transAxes, va="bottom",
+            ha="right", color=INK2, fontsize=7)
     ax.set_title(title, fontsize=8.5, color=INK, loc="left")
     ax.set_xticks([])
     ax.set_xlim(-1, len(order))
@@ -62,8 +62,7 @@ for ax, (task, title) in zip(axes.flat, TASKS):
     ax.set_axisbelow(True)
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
-for ax in axes[:, 0]:
-    ax.set_ylabel("balanced acc. minus random (pt)")
+fig.supylabel("balanced accuracy minus mean of random federations (points)", fontsize=8, color=INK)
 for ax in axes[1]:
     ax.set_xlabel("states, sorted by the difference")
 h, l = axes[0, 0].get_legend_handles_labels()
