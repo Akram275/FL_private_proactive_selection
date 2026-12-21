@@ -42,12 +42,15 @@ ap.add_argument("--partition_seed", type=int, default=0)
 ap.add_argument("--threads", type=int, default=8)
 ap.add_argument("--device", default="cpu")
 ap.add_argument("--out", default="results/heterogeneity")
+ap.add_argument("--only", default=None,
+                help="comma list of term ablations of the final objective, e.g. het,rep: runs only the arms "
+                     "pfl_cov_no<term> (noisy, all release seeds), appended to the regime file under its own lock")
 a = ap.parse_args()
 torch.set_num_threads(a.threads)
 os.makedirs(a.out, exist_ok=True)
 tag = f"{a.dataset.replace(':', '-')}_{a.regime.replace(':', '-')}_N{a.N}_k{a.k}_eps{a.eps}"
 outf = os.path.join(a.out, tag + ".jsonl")
-lock = outf + ".lock"   # one runner per regime: parallel sweeps skip a regime another runner owns
+lock = outf + (f".{a.only.replace(',', '-')}.lock" if a.only else ".lock")   # one runner per regime: parallel sweeps skip a regime another runner owns
 try:
     os.close(os.open(lock, os.O_CREAT | os.O_EXCL))
 except FileExistsError:
@@ -90,32 +93,41 @@ ex = Objective(ref, sch, use_exact=True, het_norm="none")
 ex_hn = Objective(ref, sch, use_exact=True, het_norm="entropy", rep_dir="forward")
 ex_cov = Objective(ref, sch, use_exact=True, het_norm="entropy", rep_dir="reverse")
 
-arms = [("pfl_exact", local_search(ex, N, a.k, seed=0, restarts=20).best, 0),
-        ("pfl_hn_exact", local_search(ex_hn, N, a.k, seed=0, restarts=20).best, 0),
-        ("pfl_cov_exact", local_search(ex_cov, N, a.k, seed=0, restarts=20).best, 0)]
-for rs in range(1, a.release_seeds + 1):
-    rel = make_release(codes, lay, sigma, seed=rs, keep_exact=False)
-    arms.append(("pfl", local_search(Objective(rel, sch, het_norm="none"), N, a.k, seed=rs, restarts=20).best, rs))
-    arms.append(("pfl_hn", local_search(Objective(rel, sch, het_norm="entropy", rep_dir="forward"), N, a.k, seed=rs,
-                                        restarts=20).best, rs))
-    arms.append(("pfl_cov", local_search(Objective(rel, sch, het_norm="entropy", rep_dir="reverse"), N, a.k,
-                                         seed=rs, restarts=20).best, rs))
-    arms.append(("pfl_nohet", local_search(Objective(rel, sch, Weights(het=0), rep_dir="forward"), N, a.k, seed=rs,
-                                           restarts=20).best, rs))
-rng = np.random.default_rng(12345)
-for i in range(a.n_random):
-    arms.append(("random", np.sort(rng.choice(N, a.k, replace=False)), i))
-if a.regime.startswith("quantity"):
-    target = np.median([sizes[w].sum() for arm, w, _ in arms if arm == "pfl"])
-    cnt = 0
-    for _ in range(200000):
-        w = np.sort(rng.choice(N, a.k, replace=False))
-        if abs(sizes[w].sum() - target) <= 0.1 * target:
-            arms.append(("size_match", w, cnt)); cnt += 1
-            if cnt == a.n_random:
-                break
-if not a.no_all:
-    arms.append(("all", np.arange(N), 0))
+if a.only:
+    arms = []
+    for rs in range(1, a.release_seeds + 1):
+        rel = make_release(codes, lay, sigma, seed=rs, keep_exact=False)
+        for t in a.only.split(","):
+            assert t in ("rel", "red", "dir", "prx", "het", "rep"), t
+            obj = Objective(rel, sch, Weights(**{t: 0.0}), het_norm="entropy", rep_dir="reverse")
+            arms.append((f"pfl_cov_no{t}", local_search(obj, N, a.k, seed=rs, restarts=20).best, rs))
+else:
+  arms = [("pfl_exact", local_search(ex, N, a.k, seed=0, restarts=20).best, 0),
+          ("pfl_hn_exact", local_search(ex_hn, N, a.k, seed=0, restarts=20).best, 0),
+          ("pfl_cov_exact", local_search(ex_cov, N, a.k, seed=0, restarts=20).best, 0)]
+  for rs in range(1, a.release_seeds + 1):
+      rel = make_release(codes, lay, sigma, seed=rs, keep_exact=False)
+      arms.append(("pfl", local_search(Objective(rel, sch, het_norm="none"), N, a.k, seed=rs, restarts=20).best, rs))
+      arms.append(("pfl_hn", local_search(Objective(rel, sch, het_norm="entropy", rep_dir="forward"), N, a.k, seed=rs,
+                                          restarts=20).best, rs))
+      arms.append(("pfl_cov", local_search(Objective(rel, sch, het_norm="entropy", rep_dir="reverse"), N, a.k,
+                                           seed=rs, restarts=20).best, rs))
+      arms.append(("pfl_nohet", local_search(Objective(rel, sch, Weights(het=0), rep_dir="forward"), N, a.k, seed=rs,
+                                             restarts=20).best, rs))
+  rng = np.random.default_rng(12345)
+  for i in range(a.n_random):
+      arms.append(("random", np.sort(rng.choice(N, a.k, replace=False)), i))
+  if a.regime.startswith("quantity"):
+      target = np.median([sizes[w].sum() for arm, w, _ in arms if arm == "pfl"])
+      cnt = 0
+      for _ in range(200000):
+          w = np.sort(rng.choice(N, a.k, replace=False))
+          if abs(sizes[w].sum() - target) <= 0.1 * target:
+              arms.append(("size_match", w, cnt)); cnt += 1
+              if cnt == a.n_random:
+                  break
+  if not a.no_all:
+      arms.append(("all", np.arange(N), 0))
 
 fl_kw = dict(defaults)
 if a.arch: fl_kw["arch"] = a.arch
