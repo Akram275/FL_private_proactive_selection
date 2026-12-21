@@ -44,6 +44,8 @@ ap.add_argument("--fair_arms", default="pfl_cov,random")
 ap.add_argument("--fair_algos", default="fairfed,fedfb")
 ap.add_argument("--source", default=None, help="fair mode: file holding the federations (default: the output file)")
 ap.add_argument("--max_random", type=int, default=20, help="fair mode: random federations with release_seed < this")
+ap.add_argument("--class_weight", default=None, help="training loss of the selected federations (e.g. balanced); "
+                "the selection itself (gradients, GTG valuation) always uses the plain loss")
 ap.add_argument("--partition_seed", type=int, default=0)
 ap.add_argument("--threads", type=int, default=8)
 ap.add_argument("--device", default="cpu", help="training device (all arms train on the same device)")
@@ -135,9 +137,10 @@ for arm, w, rs, vname, extra, info in runs:
         run_id = f"{arm}|{rs}|{ts}|{'-'.join(fed)}" if vname == "fedavg" else f"{arm}|{rs}|{vname}|{ts}|{'-'.join(fed)}"
         if run_id in done:
             continue
-        cfg = FLConfig(rounds=a.rounds, device=a.device, **fl_kw, **extra)
+        cfg = FLConfig(rounds=a.rounds, device=a.device, class_weight=a.class_weight, **fl_kw, **extra)
         res = run_fl(td, fed, cfg, seed=1000 * ts + rs, eval_states=eval_states)
         rec = dict(run_id=run_id, dataset=a.dataset, regime=a.regime, N=N, k=a.k, eps=a.eps, arm=arm,
+                   class_weight=a.class_weight,
                    fl=vname, release_seed=rs, train_seed=ts, federation=fed, **fed_stats(w), **info,
                    **{f"final_{key}": v for key, v in res["final"].items()},
                    history=res["history"], seconds=res["seconds"])

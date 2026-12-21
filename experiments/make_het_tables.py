@@ -1,4 +1,5 @@
-"""LaTeX tables of RQ5 (controlled heterogeneity) and of the term ablation, from results/heterogeneity_v2.
+"""LaTeX tables of RQ5 (controlled heterogeneity) and of the term ablation, from results/heterogeneity_v2
+(CelebA, CIFAR-10) and results/heterogeneity_cb (ACSIncome, retrained with a class-balanced loss).
 
 Every number in the tables comes from this script. A federation's score is the mean over its training
 seeds, an arm's score is the mean over its federations. A selected cell carries as subscript the percentile of
@@ -12,6 +13,8 @@ import numpy as np
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--dir", default="results/heterogeneity_v2")
+ap.add_argument("--acs_dir", default="results/heterogeneity_cb",
+                help="ACSIncome results (class-balanced training, since its label is imbalanced)")
 ap.add_argument("--out", default="../paper/tables")
 ap.add_argument("--sel", default="pfl_cov")
 a = ap.parse_args()
@@ -38,7 +41,7 @@ REGIMES = [
 
 
 def load(ds, reg):
-    f = os.path.join(a.dir, f"{DS[ds][0]}_{reg}_N50_k5_eps1.0.jsonl")
+    f = os.path.join(a.acs_dir if ds == "acs" else a.dir, f"{DS[ds][0]}_{reg}_N50_k5_eps1.0.jsonl")
     if not os.path.exists(f):
         return None
     g = collections.defaultdict(lambda: collections.defaultdict(list))
@@ -167,16 +170,22 @@ def regime_tag(d, short):
     return None
 
 
-L = [r"\begin{tabular}{ll" + "c" * len(BL_REG) + "}", r"\toprule",
-     r"& & \multicolumn{4}{c}{label skew} & & & & \multicolumn{2}{c}{IID +}\\",
-     r"\cmidrule(lr){3-6}\cmidrule(lr){10-11}",
-     r"Data & Selection & $\alpha=0.1$ & $0.5$ & $1$ & $5$ & feature & quantity & IID & label out. & group out.\\"]
-for d in DS:
-    L.append(r"\midrule")
-    G5 = {s: (load(d, regime_tag(d, s)) if regime_tag(d, s) else None) for _, s in BL_REG}
-    for i, (arm, lab) in enumerate(BL_ARMS):
-        first = rf"\multirow{{{len(BL_ARMS)}}}{{*}}{{{DS[d][1]}}}" if i == 0 else ""
-        L.append(first + " & " + lab + " & " + " & ".join(cell(G5[s], arm, "bal_acc") if G5[s] else ""
-                                                       for _, s in BL_REG) + r"\\")
-L += [r"\bottomrule", r"\end{tabular}"]
-write("het_baselines.tex", L)
+def baseline_table(key, fn, datasets):
+    L = [r"\begin{tabular}{ll" + "c" * len(BL_REG) + "}", r"\toprule",
+         r"& & \multicolumn{4}{c}{label skew} & & & & \multicolumn{2}{c}{IID +}\\",
+         r"\cmidrule(lr){3-6}\cmidrule(lr){10-11}",
+         r"Data & Selection & $\alpha=0.1$ & $0.5$ & $1$ & $5$ & feature & quantity & IID & label out. & group out.\\"]
+    for d in datasets:
+        L.append(r"\midrule")
+        G5 = {s: (load(d, regime_tag(d, s)) if regime_tag(d, s) else None) for _, s in BL_REG}
+        for i, (arm, lab) in enumerate(BL_ARMS):
+            first = rf"\multirow{{{len(BL_ARMS)}}}{{*}}{{{DS[d][1]}}}" if i == 0 else ""
+            L.append(first + " & " + lab + " & " + " & ".join(cell(G5[s], arm, key) if G5[s] else ""
+                                                           for _, s in BL_REG) + r"\\")
+    L += [r"\bottomrule", r"\end{tabular}"]
+    write(fn, L)
+
+
+baseline_table("bal_acc", "het_baselines.tex", list(DS))
+# threshold-free check: AUC (binary tasks only, CIFAR-10 has ten balanced classes)
+baseline_table("auc", "het_baselines_auc.tex", ["acs", "celeba"])

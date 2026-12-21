@@ -64,6 +64,7 @@ class FLConfig:
     fair_attr: Optional[str] = None  # sensitive attribute (default: first of the schema)
     fair_beta: float = 1.0           # FairFed weight-update step
     fair_alpha: float = 0.05         # FedFB group-weight step
+    class_weight: Optional[str] = None  # None | balanced: loss weight n/(K n_c) from the federation's label counts
 
 
 def _loss(net: FlatMLP, logits: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
@@ -101,6 +102,14 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
     off = torch.cat([torch.zeros(1, dtype=torch.long), torch.cumsum(n.cpu(), 0)[:-1]]).to(dev)
     Xall, yall = torch.cat(Xs).to(dev), torch.cat(ys).to(dev)
     sizes = n.cpu().numpy().astype(float)
+    cw_rec = None                                     # per-record class weight (None = unweighted loss)
+    if cfg.class_weight == "balanced":
+        cls = yall.long()
+        cnt = torch.bincount(cls, minlength=sch.n_classes).to(torch.float32)
+        cw = torch.where(cnt > 0, len(yall) / (int((cnt > 0).sum()) * cnt.clamp(min=1)), torch.zeros_like(cnt))
+        cw_rec = cw[cls]                              # mean 1 over the federation's records
+    elif cfg.class_weight is not None:
+        raise ValueError(f"unknown class_weight {cfg.class_weight}")
 
     eval_states = list(eval_states or td.test.keys())
     Xte = torch.cat([torch.as_tensor(model_inputs(sch, td.test[s]), dtype=torch.float32)
@@ -185,6 +194,8 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
                 losses = _loss(net, net.forward(th, Xb), yb)
                 if cfg.fair == "fedfb":
                     losses = losses * torch.where(yb > 0.5, lam[sall[idx]], torch.ones_like(yb))
+                if cw_rec is not None:
+                    losses = losses * cw_rec[idx]
                 losses = losses.mean(1)
                 (g,) = torch.autograd.grad(losses.sum(), th)
                 loss_acc += losses.detach()
@@ -192,10 +203,14 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
                 ps = _per_sample_grads(net, theta.detach(), Xb, yb, mask)
                 norms = ps.norm(dim=-1, keepdim=True)
                 ps = ps * (cfg.dp_clip / (norms + 1e-12)).clamp(max=1.0)
+                if cw_rec is not None:                # weight after clipping, scaled by the largest weight so
+                    ps = ps * (cw_rec[idx] / cw_rec.max())[..., None]   # each record still moves the sum by <= C
                 noise = torch.randn(C, P, generator=gen, device=dev, dtype=torch.float32) * cfg.dp_noise * cfg.dp_clip
                 g = (ps.sum(1) + noise) / cfg.batch
                 with torch.no_grad():
                     l = _loss(net, net.forward(theta, Xb), yb)
+                    if cw_rec is not None:
+                        l = l * cw_rec[idx]
                     loss_acc += (l * mask).sum(1) / mask.sum(1).clamp(min=1)
             if cfg.algorithm == "fedprox":
                 g = g + cfg.mu * (theta - x)
