@@ -26,6 +26,9 @@ DS = {"acs": ("acs-ACSIncome", "ACSIncome", "SEX", "RAC1P"),
       "celeba": ("celeba", "CelebA", "Male", "Young"),
       "cifar": ("cifar10", "CIFAR-10", None, None)}
 # (row label, regime tag per dataset); None = regime not run on that dataset
+# regimes where clients differ in what they hold (headline), the others go to the appendix (guidelines 2 and 6)
+APP_LABELS = {"1 class per client", r"feature skew (sex) $\alpha=0.5$", r"quantity skew $\sigma_{\log}=1$", "IID",
+              "IID + 5 minority-group clients"}
 REGIMES = [
     (r"label skew $\alpha=0.1$", {"acs": "label-0.1", "celeba": "label-0.1", "cifar": "label-0.1"}),
     (r"label skew $\alpha=0.5$", {"acs": "label-0.5", "celeba": "label-0.5", "cifar": "label-0.5"}),
@@ -108,30 +111,38 @@ def write(name, lines):
 
 
 # 1) balanced accuracy, PFL / random / all clients, three datasets
-L = [r"\begin{tabular}{l" + "ccc" * 3 + "}", r"\toprule",
+def bacc_table(fn, main):
+  L = [r"\begin{tabular}{l" + "ccc" * 3 + "}", r"\toprule",
      " & " + " & ".join(rf"\multicolumn{{3}}{{c}}{{{DS[d][1]}}}" for d in DS) + r"\\",
      r"\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}",
      "Regime" + " & PFL & random & all" * 3 + r"\\", r"\midrule"]
-for lab, tags in REGIMES:
+  for lab, tags in REGIMES:
+    if (lab in APP_LABELS) == main:
+        continue
     row = [lab]
     for d in DS:
         g = load(d, tags[d]) if d in tags else None
         row += [cell(g, a.sel, "bal_acc"), cell(g, "random", "bal_acc"), cell(g, "all", "bal_acc", mark=False)] \
             if g else ["", "", ""]
     L.append(" & ".join(row) + r"\\")
-L += [r"\bottomrule", r"\end{tabular}"]
-write("het_bacc.tex", L)
+  L += [r"\bottomrule", r"\end{tabular}"]
+  write(fn, L)
+
+
+bacc_table("het_bacc.tex", True)
+bacc_table("het_bacc_app.tex", False)
 
 # 2) fairness: worst-group balanced accuracy (ACSIncome sex/race, CelebA sex/age), PFL / random
-L = [r"\begin{tabular}{l" + "cc" * 4 + "}", r"\toprule",
+def wg_table(fn, main):
+  L = [r"\begin{tabular}{l" + "cc" * 4 + "}", r"\toprule",
      r" & \multicolumn{4}{c}{ACSIncome} & \multicolumn{4}{c}{CelebA}\\",
      r"\cmidrule(lr){2-5}\cmidrule(lr){6-9}",
      r" & \multicolumn{2}{c}{$\wg$ sex} & \multicolumn{2}{c}{$\wg$ race} & \multicolumn{2}{c}{$\wg$ sex}"
      r" & \multicolumn{2}{c}{$\wg$ age}\\",
      r"\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}",
      "Regime" + " & PFL & random" * 4 + r"\\", r"\midrule"]
-for lab, tags in REGIMES:
-    if "acs" not in tags and "celeba" not in tags:
+  for lab, tags in REGIMES:
+    if "acs" not in tags and "celeba" not in tags or (lab in APP_LABELS) == main:
         continue
     row = [lab]
     for d in ("acs", "celeba"):
@@ -140,8 +151,12 @@ for lab, tags in REGIMES:
             k = "worst_bal_acc_" + s
             row += [cell(g, a.sel, k), cell(g, "random", k)] if g else ["", ""]
     L.append(" & ".join(row) + r"\\")
-L += [r"\bottomrule", r"\end{tabular}"]
-write("het_wg.tex", L)
+  L += [r"\bottomrule", r"\end{tabular}"]
+  write(fn, L)
+
+
+wg_table("het_wg.tex", True)
+wg_table("het_wg_app.tex", False)
 
 # 3) term ablation on ACSIncome: balanced accuracy / WG sex for PFL without each term
 ABL_REG = [("label-0.1", r"$\alpha=0.1$"), ("label-0.5", r"$\alpha=0.5$"), ("label-1", r"$\alpha=1$"),
@@ -182,9 +197,9 @@ L += [r"\bottomrule", r"\end{tabular}"]
 write("het_ablation_img.tex", L)
 
 # 5) selection baselines in the controlled regimes: balanced accuracy, one block per dataset
-BL_REG = [("label skew $\\alpha=0.1$", "label-0.1"), ("$0.5$", "label-0.5"), ("$1$", "label-1"), ("$5$", "label-5"),
-          ("feature", "feature"), ("quantity", "quantity-1"), ("IID", "iid"), ("+label out.", "outliers-5-label"),
-          ("+group out.", "outliers-5-group")]
+BL_MAIN = [("$\\alpha=0.1$", "label-0.1"), ("$0.5$", "label-0.5"), ("$1$", "label-1"), ("$5$", "label-5"),
+           ("label out.", "outliers-5-label")]
+BL_APP = [("feature", "feature"), ("quantity", "quantity-1"), ("IID", "iid"), ("group out.", "outliers-5-group")]
 BL_ARMS = [(a.sel, "PFL ($\\eps_1=1$)"), ("labelcount", "Label counts (DP)"), ("grad_dp", "Gradient alignment (DP)"), ("divfl_dp", "DivFL (DP)"),
            ("fedbary", "FedBary (no DP)"), ("gtg", "GTG-Shapley (oracle)"), ("random", "random")]
 
@@ -197,11 +212,13 @@ def regime_tag(d, short):
     return None
 
 
-def baseline_table(key, fn, datasets):
-    L = [r"\begin{tabular}{ll" + "c" * len(BL_REG) + "}", r"\toprule",
-         r"& & \multicolumn{4}{c}{label skew} & & & & \multicolumn{2}{c}{IID +}\\",
-         r"\cmidrule(lr){3-6}\cmidrule(lr){10-11}",
-         r"Data & Selection & $\alpha=0.1$ & $0.5$ & $1$ & $5$ & feature & quantity & IID & label out. & group out.\\"]
+def baseline_table(key, fn, datasets, BL_REG):
+    if BL_REG is BL_MAIN:
+        head = [r"& & \multicolumn{4}{c}{label skew} & IID +\\", r"\cmidrule(lr){3-6}\cmidrule(lr){7-7}"]
+    else:
+        head = [r"& & & & & IID +\\", r"\cmidrule(lr){6-6}"]
+    L = [r"\begin{tabular}{ll" + "c" * len(BL_REG) + "}", r"\toprule"] + head + [
+         r"Data & Selection & " + " & ".join(x for x, _ in BL_REG) + r"\\"]
     for d in datasets:
         L.append(r"\midrule")
         G5 = {s: (load(d, regime_tag(d, s)) if regime_tag(d, s) else None) for _, s in BL_REG}
@@ -213,6 +230,8 @@ def baseline_table(key, fn, datasets):
     write(fn, L)
 
 
-baseline_table("bal_acc", "het_baselines.tex", list(DS))
+baseline_table("bal_acc", "het_baselines.tex", list(DS), BL_MAIN)
+baseline_table("bal_acc", "het_baselines_app.tex", list(DS), BL_APP)
 # threshold-free check: AUC (binary tasks only, CIFAR-10 has ten balanced classes)
-baseline_table("auc", "het_baselines_auc.tex", ["acs", "celeba"])
+baseline_table("auc", "het_baselines_auc.tex", ["acs", "celeba"], BL_MAIN)
+baseline_table("auc", "het_baselines_auc_app.tex", ["acs", "celeba"], BL_APP)
