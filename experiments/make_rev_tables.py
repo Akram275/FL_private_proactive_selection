@@ -55,11 +55,13 @@ def mean_pct(rr, arm, key, pct=False, scale=100, digits=1):
 
 # ---------------------------------------------------------------------------------------------------------
 # 1) release budget: regret / overlap (natural partition, from results/regret_*) and training rows
-EPS = ["0.25", "0.5", "1.0", "2.0", "4.0", "8.0", "inf"]
+EPS = ["0.05", "0.1", "0.25", "0.5", "1.0", "2.0", "4.0", "8.0", "inf"]
 
 
 import csv
-REG = [r for r in csv.DictReader(open("results/regret_ACSIncome_coarse_all_het-entropy_rep-reverse.csv"))
+REG = [r for f in ("results/regret_ACSIncome_coarse_all_het-entropy_rep-reverse.csv",
+                    "results/rev/regret_low/regret_ACSIncome_coarse_all_het-entropy_rep-reverse.csv")
+       if os.path.exists(f) for r in csv.DictReader(open(f))
        if r["variant"] == "full" and r["client_entropy"] == "plugin"]
 
 
@@ -67,6 +69,8 @@ def reg_cell(e, key):
     if e == "inf":
         return "0" if key == "regret_norm" else "5"
     v = [float(r[key]) for r in REG if abs(float(r["eps"]) - float(e)) < 1e-9]
+    if not v:
+        return "--"
     return f"{np.mean(v):.2f}" if key == "regret_norm" else f"{np.mean(v):.1f}"
 
 
@@ -178,7 +182,9 @@ BA = [("pfl", "PFL"), ("pfl_nodir", "without direct bias"), ("pfl_noprx", "witho
       ("pfl_nodir+prx", "without both bias terms"), ("labelcount", "Label counts (DP)"), ("random", "random"),
       ("all", "all clients")]
 L = [r"\begin{tabular}{l" + "cc" * len(BR) + "}", r"\toprule",
-     " & " + " & ".join(rf"\multicolumn{{2}}{{c}}{{{d} {'biased labels' if 'biased' in r else 'group-label skew'}}}"
+     r" & \multicolumn{4}{c}{ACSIncome} & \multicolumn{4}{c}{CelebA}\\",
+     r"\cmidrule(lr){2-5}\cmidrule(lr){6-9}",
+     " & " + " & ".join(rf"\multicolumn{{2}}{{c}}{{{'biased labels' if 'biased' in r else 'group-label skew'}}}"
                         for d, _, r, _ in BR) + r"\\",
      "".join(rf"\cmidrule(lr){{{2 + 2 * i}-{3 + 2 * i}}}" for i in range(len(BR))),
      "Selection" + r" & BAcc & $\wg$ sex" * len(BR) + r"\\", r"\midrule"]
@@ -200,6 +206,6 @@ for _, ds, reg, s in BR:
     q = [r["n_outliers"] for r in rr if r["arm"] == "random" and r["train_seed"] == 0]
     cells += [rf"\multicolumn{{2}}{{c}}{{{np.mean(v):.1f} / {np.mean(w):.1f} / {np.mean(q):.1f}}}"
               if "biased" in reg and v and w and q else r"\multicolumn{2}{c}{--}"]
-L.append(r"biased clients included (PFL / no bias terms / random) & " + " & ".join(cells) + r"\\")
+L.append(r"biased clients (PFL / no bias / random) & " + " & ".join(cells) + r"\\")
 L += [r"\bottomrule", r"\end{tabular}"]
 write("rev_bias.tex", L)
