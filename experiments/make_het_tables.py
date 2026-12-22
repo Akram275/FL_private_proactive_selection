@@ -17,6 +17,8 @@ ap.add_argument("--acs_dir", default="results/heterogeneity_cb",
                 help="ACSIncome results (class-balanced training, since its label is imbalanced)")
 ap.add_argument("--out", default="../paper/tables")
 ap.add_argument("--sel", default="pfl_cov")
+ap.add_argument("--rev", default="results/rev")
+ap.add_argument("--partition_seeds", type=int, default=3)
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
 
@@ -40,16 +42,34 @@ REGIMES = [
 ]
 
 
-def load(ds, reg):
-    f = os.path.join(a.acs_dir if ds == "acs" else a.dir, f"{DS[ds][0]}_{reg}_N50_k5_eps1.0.jsonl")
+def _read(f, g, rename=None):
     if not os.path.exists(f):
-        return None
-    g = collections.defaultdict(lambda: collections.defaultdict(list))
+        return False
     for l in open(f):
         r = json.loads(l)
         if r.get("fl", "fedavg") == "fedavg":     # fairness-aware retrainings are reported separately
-            g[r["arm"]][tuple(r["federation"])].append(r)
-    return g
+            arm = rename.get(r["arm"], r["arm"]) if rename else r["arm"]
+            g[arm][tuple(r["federation"])].append(r)
+    return True
+
+
+def load(ds, reg, only0=False):
+    """One dict arm -> federation -> records per partition seed. Partition seed 0 comes from the first runs
+    (results/heterogeneity_*) and the label-count arm of results/rev/het, seeds 1 and 2 from results/rev.
+    only0: partition seed 0 only (the term ablations were run on it alone)."""
+    gs = []
+    for ps in range(1 if only0 else a.partition_seeds):
+        g = collections.defaultdict(lambda: collections.defaultdict(list))
+        new = os.path.join(a.rev, "het", f"{DS[ds][0]}_{reg}_ps{ps}_N50_k5_eps1.0.jsonl")
+        if ps == 0:
+            ok = _read(os.path.join(a.acs_dir if ds == "acs" else a.dir, f"{DS[ds][0]}_{reg}_N50_k5_eps1.0.jsonl"), g)
+            _read(new, g, {"pfl": a.sel})
+        else:
+            ok = _read(new, g, {"pfl": a.sel})
+            _read(os.path.join(a.rev, f"bl_ps{ps}", f"{DS[ds][0]}_{reg}_N50_k5_eps1.0.jsonl"), g)
+        if ok and "random" in g:
+            gs.append(g)
+    return gs or None
 
 
 def per_fed(g, arm, key):
@@ -58,19 +78,26 @@ def per_fed(g, arm, key):
     return np.array([np.nanmean([r.get("final_" + key, np.nan) for r in rs]) for rs in g[arm].values()])
 
 
-def cell(g, arm, key, ref="random", mark=True):
-    """Mean over federations. For a selected arm, the subscript is the percentile of its federations among
-    the random federations (mean over its federations of the fraction of random federations it beats)."""
-    x = per_fed(g, arm, key)
-    if x.size == 0 or np.all(np.isnan(x)):
+def cell(gs, arm, key, ref="random", mark=True):
+    """Mean over partition seeds of the mean over federations. For a selected arm, the subscript is the
+    percentile of its federations among the random federations of the same partition, averaged."""
+    if not gs:
         return "--"
-    s = f"{np.nanmean(x):.3f}"
-    if mark and arm != ref:
+    ms, ps = [], []
+    for g in gs:
+        x = per_fed(g, arm, key)
+        if x.size == 0 or np.all(np.isnan(x)):
+            continue
+        ms.append(np.nanmean(x))
         r = per_fed(g, ref, key)
         r = r[~np.isnan(r)]
         if r.size:
-            pct = np.nanmean([(r < v).mean() + 0.5 * (r == v).mean() for v in x]) * 100
-            s += rf"$_{{{pct:.0f}}}$"
+            ps.append(np.nanmean([(r < v).mean() + 0.5 * (r == v).mean() for v in x]) * 100)
+    if not ms:
+        return "--"
+    s = f"{np.mean(ms):.3f}"
+    if mark and arm != ref and ps:
+        s += rf"$_{{{np.mean(ps):.0f}}}$"
     return s
 
 
@@ -124,7 +151,7 @@ ARMS = [(a.sel, "PFL"), (a.sel + "_norel", "without relevance"), (a.sel + "_nore
         (a.sel + "_nodir", "without direct bias"), (a.sel + "_noprx", "without proxy bias"),
         (a.sel + "_nohet", "without heterogeneity"), (a.sel + "_norep", "without representativeness"),
         ("random", "random")]
-G = {r: load("acs", r) for r, _ in ABL_REG}
+G = {r: load("acs", r, only0=True) for r, _ in ABL_REG}
 for key, fn in (("bal_acc", "het_ablation_bacc.tex"), ("worst_bal_acc_SEX", "het_ablation_wg.tex")):
     L = [r"\begin{tabular}{l" + "c" * len(ABL_REG) + "}", r"\toprule",
          r" & \multicolumn{4}{c}{label skew} & & & & \multicolumn{2}{c}{IID +}\\",
@@ -146,7 +173,7 @@ L = [r"\begin{tabular}{l" + "c" * len(IMG) + "}", r"\toprule",
      r"\cmidrule(lr){2-6}\cmidrule(lr){7-10}",
      r"Objective & $\alpha=0.1$ & $\alpha=0.5$ & $\alpha=1$ & feature & +label out. & $\alpha=0.1$ & $\alpha=0.5$"
      r" & 2 classes & +label out.\\", r"\midrule"]
-GI = {(d, r): load(d, r) for d, r in IMG}
+GI = {(d, r): load(d, r, only0=True) for d, r in IMG}
 for arm, lab in [ARMS[0], ARMS[5], ARMS[6], ARMS[7]]:
     if arm == "random":
         L.append(r"\midrule")
@@ -158,7 +185,7 @@ write("het_ablation_img.tex", L)
 BL_REG = [("label skew $\\alpha=0.1$", "label-0.1"), ("$0.5$", "label-0.5"), ("$1$", "label-1"), ("$5$", "label-5"),
           ("feature", "feature"), ("quantity", "quantity-1"), ("IID", "iid"), ("+label out.", "outliers-5-label"),
           ("+group out.", "outliers-5-group")]
-BL_ARMS = [(a.sel, "PFL ($\\eps_1=1$)"), ("grad_dp", "Gradient alignment (DP)"), ("divfl_dp", "DivFL (DP)"),
+BL_ARMS = [(a.sel, "PFL ($\\eps_1=1$)"), ("labelcount", "Label counts (DP)"), ("grad_dp", "Gradient alignment (DP)"), ("divfl_dp", "DivFL (DP)"),
            ("fedbary", "FedBary (no DP)"), ("gtg", "GTG-Shapley (oracle)"), ("random", "random")]
 
 

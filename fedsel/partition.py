@@ -9,6 +9,11 @@ settings requested by the NDSS reviewers):
                             (e.g. AGEP or RAC1P) ~ Dirichlet(alpha)
   quantity:<s>              IID content, client sizes ~ LogNormal(0, s)
   classes:<c>               pathological: every client holds c classes only (c=1 -> 1-class)
+  grouplabel:<col>:<alpha>  joint skew of a sensitive attribute and the label, proportions of the (S, T)
+                            cells ~ Dirichlet(alpha): clients differ in how the label depends on S
+  biased:<m>:<col>:<code>:<r>  IID pool, and in the last m clients every positive record of group
+                            <col> = <code> is relabelled negative with probability r (historically biased
+                            labels, applied by fedsel.partition.apply_label_bias), test labels unchanged
   outliers:<m>:<kind>       IID pool + m outlier clients that hold only records of one label
                             (kind=label) or of one minority group (kind=group:<col>:<code>)
 
@@ -127,6 +132,11 @@ def make_partition(spec: str, y: np.ndarray, codes: np.ndarray, names: Sequence[
         return quantity_skew(n, N, float(parts[1]), rng)
     if kind == "classes":
         return pathological(y, N, int(parts[1]), rng)
+    if kind == "grouplabel":           # Dirichlet skew on the joint cells of a sensitive attribute and the label
+        col = list(names).index(parts[1])
+        return dirichlet_on(codes[:, col] * (int(y.max()) + 1) + y, N, float(parts[2]), rng)
+    if kind == "biased":               # IID pool; label flips of the last m clients are applied by the caller
+        return iid(n, N, rng)
     if kind == "outliers":
         m = int(parts[1])
         if parts[2] == "label":
@@ -155,3 +165,16 @@ def heterogeneity_stats(parts: List[np.ndarray], y: np.ndarray) -> dict:
         return float(-(q * np.log(q)).sum())
     jsd = H(pooled) - float(sum(pi[i] * H(P[i]) for i in range(len(parts))))
     return {"I_C_Y": jsd, "size_min": int(sizes.min()), "size_max": int(sizes.max())}
+
+
+def apply_label_bias(spec: str, parts: List[np.ndarray], y: np.ndarray, codes: np.ndarray,
+                     names: Sequence[str], rng: np.random.Generator) -> np.ndarray:
+    """For a biased:<m>:<col>:<code>:<r> regime, returns a copy of y in which the positive records of
+    group <col> = <code> held by the last m clients are relabelled negative with probability r."""
+    _, m, col, code, r = spec.split(":")
+    j = list(names).index(col)
+    y = y.copy()
+    for p in parts[len(parts) - int(m):]:
+        hit = p[(y[p] == 1) & (codes[p, j] == int(code))]
+        y[hit[rng.random(len(hit)) < float(r)]] = 0
+    return y

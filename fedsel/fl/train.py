@@ -61,10 +61,11 @@ class FLConfig:
     eval_every: int = 10
     device: str = "cpu"
     weighting: str = "size"          # size | uniform aggregation weights
-    fair: Optional[str] = None       # None | fairfed | fedfb (binary tasks, no DP-SGD)
+    fair: Optional[str] = None       # None | fairfed | fedfb | fade (binary tasks, no DP-SGD)
     fair_attr: Optional[str] = None  # sensitive attribute (default: first of the schema)
     fair_beta: float = 1.0           # FairFed weight-update step
     fair_alpha: float = 0.05         # FedFB group-weight step
+    fair_lam: float = 0.1            # FADE-OptW regulariser (Bendoukha et al. 2025)
     class_weight: Optional[str] = None  # None | balanced: loss weight n/(K n_c) from the federation's label counts
 
 
@@ -87,6 +88,17 @@ def _per_sample_grads(net: FlatMLP, theta: torch.Tensor, X: torch.Tensor, y: tor
     per_client = vmap(grad(loss_one), in_dims=(None, 0, 0))          # over samples
     g = vmap(per_client, in_dims=(0, 0, 0))(theta, X, y)              # over clients
     return g * mask.unsqueeze(-1)
+
+
+def _fade_weights(f: np.ndarray, w0: np.ndarray, lam: float) -> np.ndarray:
+    """FADE-OptW (Bendoukha et al. 2025), cancellation form: min_w (sum_i w_i f_i)^2 + lam ||w - w0||^2 on the simplex."""
+    from scipy.optimize import minimize
+    m = len(f)
+    res = minimize(lambda w: float(w @ f) ** 2 + lam * float(((w - w0) ** 2).sum()), w0,
+                   jac=lambda w: 2 * float(w @ f) * f + 2 * lam * (w - w0), method="SLSQP", bounds=[(0, 1)] * m,
+                   constraints=[{"type": "eq", "fun": lambda w: w.sum() - 1, "jac": lambda w: np.ones(m)}])
+    w = np.clip(res.x, 0, None)
+    return w / w.sum() if w.sum() > 0 else w0
 
 
 def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
@@ -228,6 +240,21 @@ def run_fl(td: TaskData, federation: Sequence[str], cfg: FLConfig, seed: int,
             om = omega[ch] - cfg.fair_beta * (d_loc - d_loc.mean())
             omega[ch] = om.clamp(min=0)
             w = omega[ch] if float(omega[ch].sum()) > 0 else w
+        if cfg.fair == "fade":
+            # FADE-OptW: every client reports the signed EOD of its updated model on its own records, and the
+            # server picks the aggregation weights min_w (sum_i w_i f_i)^2 + lam ||w - w0||^2 on the simplex
+            f = np.zeros(C)
+            with torch.no_grad():
+                for j, c in enumerate(chosen):
+                    sl = slice(int(off[c]), int(off[c]) + int(n[c]))
+                    lg = net.forward(theta[j][None], Xall[sl][None])[0]
+                    pos = yall[sl] > 0.5
+                    key = sall[sl][pos]
+                    P_ = torch.zeros(G, device=dev).index_add_(0, key, torch.ones(int(pos.sum()), device=dev))
+                    TP = torch.zeros(G, device=dev).index_add_(0, key, (lg[pos] > 0).float())
+                    f[j] = float(eod(P_[None], TP[None])[0])
+            w = torch.as_tensor(_fade_weights(f, (w / w.sum()).cpu().numpy().astype(np.float64), cfg.fair_lam),
+                                device=dev, dtype=torch.float32)
         w = w / w.sum()
         dx = (w[:, None] * delta).sum(0)
         if cfg.algorithm == "scaffold":

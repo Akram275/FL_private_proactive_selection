@@ -15,6 +15,7 @@ from scipy import stats
 ap = argparse.ArgumentParser()
 ap.add_argument("--phase0", default="results/phase0_cb")
 ap.add_argument("--baselines", default="results/baselines_natural_cb")
+ap.add_argument("--rev", default="results/rev", help="label-count arm and FADE retrainings")
 ap.add_argument("--out", default="../paper/tables")
 ap.add_argument("--max_random", type=int, default=20, help="random federations used in the RQ2 table")
 a = ap.parse_args()
@@ -28,7 +29,11 @@ def load(task):
     """runs[(arm, fl)][(release_seed, federation)] = list of records."""
     runs = collections.defaultdict(lambda: collections.defaultdict(list))
     for f in (os.path.join(a.phase0, f"{task}_k5_eps1.0.jsonl"),
-              os.path.join(a.baselines, f"acs-{task}_natural_N50_k5_eps1.0.jsonl")):
+              os.path.join(a.baselines, f"acs-{task}_natural_N50_k5_eps1.0.jsonl"),
+              os.path.join(a.rev, "natural", f"acs-{task}_natural_ps0_N50_k5_eps1.0.jsonl"),
+              os.path.join(a.rev, "fade_natural", f"acs-{task}_natural_N50_k5_eps1.0.jsonl")):
+        if not os.path.exists(f):
+            continue
         for l in open(f):
             r = json.loads(l)
             runs[(r["arm"], r.get("fl", "fedavg"))][(r["release_seed"], tuple(r["federation"]))].append(r)
@@ -63,7 +68,7 @@ def write(name, lines):
 
 MAIN = [("pfl", r"PFL ($\eps_1=1$)"), ("pfl_nohet", "PFL without heterogeneity"),
         ("pfl_exact", r"PFL exact ($\eps_1=\infty$)"), None,
-        ("random", "Random"), ("size_match", "Size-matched"), ("top_size", "Top-size"),
+        ("random", "Random"), ("size_match", "Size-matched"), ("top_size", "Top-size"), ("labelcount", "Label counts (DP)"),
         ("grad_dp", "Gradient alignment (DP)"), ("divfl_dp", "DivFL (DP)"), ("fedbary", "FedBary (no DP)"),
         ("gtg", "GTG-Shapley (oracle)"), None, ("all", r"All clients ($k=N$)")]
 
@@ -87,9 +92,9 @@ main_table([("bal_acc", r"BAcc$\uparrow$"), ("worst_bal_acc_SEX", r"$\wg\uparrow
 main_table([("worst_bal_acc_RAC1P", r"$\wg_{\mathrm{race}}\uparrow$"), ("auc", r"AUC$\uparrow$")], "main_app.tex")
 
 # RQ2: selection x training algorithm, balanced accuracy / WG sex; random = the first max_random random federations
-ALGOS = ["fedavg", "fedprox", "scaffold", "ucb", "threshold", "fedsampling", "fairfed", "fedfb"]
+ALGOS = ["fedavg", "fedprox", "scaffold", "ucb", "threshold", "fedsampling", "fairfed", "fedfb", "fade"]
 L = [r"\begin{tabular}{ll" + "c" * len(ALGOS) + "}", r"\toprule",
-     r"Task & Federation & FedAvg & FedProx & SCAFFOLD & UCB-CS & Threshold & FedSampling & FairFed & FedFB\\",
+     r"Task & Federation & FedAvg & FedProx & SCAFFOLD & UCB-CS & Threshold & FedSampling & FairFed & FedFB & FADE\\",
      r"\midrule"]
 for t, lab in TASKS:
     for i, (arm, alab) in enumerate((("random", "random"), ("pfl", "PFL"))):

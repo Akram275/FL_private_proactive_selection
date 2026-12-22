@@ -205,3 +205,37 @@ def select_gtg(td: TaskData, clients: Sequence[str], k: int, cfg: FLConfig, roun
             sv += phi / perms
         x = model(list(range(N)))
     return np.sort(np.argsort(-sv)[:k]), sv
+
+
+# ---------------------------------------------------------------------------
+# Label counts: the simplest credible selection
+# ---------------------------------------------------------------------------
+class LabelCoverage:
+    """Label-count selection. Every client releases only its label counts with the Gaussian mechanism
+    (one table of n_classes cells, L2 sensitivity 1 under add/remove, hence far less noise than the
+    PFL release at the same (eps, delta)), and the server keeps the federation whose label distribution
+    covers the population's best, min_W KL(P_all(T) || P~_W(T)) with the same Krichevsky-Trofimov
+    smoothing as the representativeness term of the PFL. Callable on [B, k] index arrays, so that it
+    runs with fedsel.search."""
+
+    def __init__(self, y_by_client: Sequence[np.ndarray], n_classes: int, eps: float, delta: float,
+                 seed: int, exact: bool = False):
+        counts = np.stack([np.bincount(y, minlength=n_classes) for y in y_by_client]).astype(np.float64)
+        self.sigma = 0.0 if exact else dp.calibrate_sigma(eps, delta, 1)
+        rng = np.random.default_rng(seed)
+        self.noisy = counts + self.sigma * rng.standard_normal(counts.shape)
+        tot = np.clip(self.noisy.sum(0), 0, None)
+        self.q = torch.as_tensor(tot / tot.sum(), dtype=torch.float64)
+        self.V = torch.as_tensor(self.noisy, dtype=torch.float64)
+
+    def __call__(self, subsets, batch: int = 65536) -> np.ndarray:
+        from .mi import project_simplex
+        S = torch.as_tensor(np.asarray(subsets), dtype=torch.long)
+        out = []
+        for i in range(0, len(S), batch):
+            c = self.V[S[i:i + batch]].sum(1)
+            c = project_simplex(c) if self.sigma > 0 else c
+            p = (c + 0.5) / (c.sum(-1, keepdim=True) + 0.5 * c.shape[-1])
+            q = self.q.expand_as(p)
+            out.append(torch.where(q > 0, q * (torch.log(q.clamp_min(1e-300)) - torch.log(p)), 0 * q).sum(-1))
+        return torch.cat(out).numpy()

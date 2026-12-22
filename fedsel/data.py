@@ -98,6 +98,29 @@ def load_task(task: str, year: str = "2018", root: str = DEFAULT_ROOT,
     return TaskData(schema, train, test)
 
 
+def load_task_puma(task: str, year: str = "2018", root: str = DEFAULT_ROOT, test_frac: float = 0.2,
+                   split_seed: int = 0, min_train: int = 100, domain: str = "coarse") -> TaskData:
+    """Same records and train/test split as load_task, with one client per Public Use Microdata Area
+    (state, PUMA) instead of one per state (about 2,350 clients). Test data stays per state.
+    Needs data/cache/<task>_<year>_puma.npz (experiments/build_puma_cache.py)."""
+    td = load_task(task, year, root, test_frac=test_frac, split_seed=split_seed, domain=domain)
+    X, y, st, feats = _load_raw(task, year, root, STATES)
+    puma = np.load(os.path.join(root, "cache", f"{task}_{year}_puma.npz"))["puma"]
+    rng = np.random.default_rng(split_seed)
+    train = {}
+    for i, s in enumerate(STATES):
+        idx = np.flatnonzero(st == i)
+        perm = rng.permutation(idx)                  # the same draw as load_task
+        n_test = int(round(test_frac * len(idx)))
+        tr_p = puma[perm[n_test:]]
+        cd = td.train[s]
+        for u in np.unique(tr_p):
+            m = np.flatnonzero(tr_p == u)
+            if len(m) >= min_train:
+                train[f"{s}-{u:05d}"] = ClientData(cd.raw[m], cd.y[m], cd.codes[m])
+    return TaskData(td.schema, train, td.test)
+
+
 # ---------------------------------------------------------------------------
 # Model inputs
 # ---------------------------------------------------------------------------

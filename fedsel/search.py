@@ -147,3 +147,39 @@ def exhaustive(obj: Obj, N: int, k: int, batch: int = 8192, keep_top: int = 100,
     if keep_all:
         res.trace = list(np.concatenate(allv))
     return res
+
+
+def local_search_sampled(obj: Obj, N: int, k: int, seed: int = 0, restarts: int = 3, batch: int = 2048,
+                         init: Optional[np.ndarray] = None) -> SearchResult:
+    """Swap local search for large pools (thousands of clients). The k(N-k) swap neighbours are
+    scanned in a random order, in batches, and the search moves to the best neighbour of the first
+    batch that improves the objective. It stops at a federation none of whose neighbours improves
+    it (a full scan), i.e. at the same kind of local optimum as `local_search`, without evaluating
+    every neighbour at every step."""
+    t0 = time.time()
+    rng = np.random.default_rng(seed)
+    evals = 0
+    best, fbest = None, math.inf
+    starts = [np.sort(init)] if init is not None else [np.sort(rng.choice(N, k, replace=False))
+                                                       for _ in range(restarts)]
+    for W in starts:
+        fW = float(obj(W[None])[0]); evals += 1
+        while True:
+            out_set = np.setdiff1d(np.arange(N), W)
+            order = rng.permutation(k * (N - k))
+            moved = False
+            for i in range(0, len(order), batch):
+                o = order[i:i + batch]
+                nb = np.repeat(W[None], len(o), 0)
+                nb[np.arange(len(o)), o // (N - k)] = out_set[o % (N - k)]
+                nb.sort(1)
+                v = obj(nb); evals += len(o)
+                j = int(np.argmin(v))
+                if v[j] < fW - 1e-12 * max(1.0, abs(fW)):
+                    W, fW, moved = nb[j], float(v[j]), True
+                    break
+            if not moved:
+                break
+        if fW < fbest:
+            best, fbest = W, fW
+    return SearchResult(best, float(fbest), evals, time.time() - t0)

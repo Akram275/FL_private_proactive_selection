@@ -245,6 +245,11 @@ def load_celeba(root: str = DEFAULT_ROOT, target: str = "Smiling", sensitive=("M
 
 def load_dataset(name: str) -> Dict:
     """Returns {"task": TaskData, "fl": default FLConfig overrides}."""
+    if name.startswith("acs_puma:"):
+        from .data import load_task_puma
+        return {"task": load_task_puma(name.split(":", 1)[1]), "fl": {}}
+    if name.startswith("acs_fine:"):
+        return {"task": load_task(name.split(":", 1)[1], domain="fine"), "fl": {}}
     if name.startswith("acs:"):
         return {"task": load_task(name.split(":", 1)[1]), "fl": {}}
     if name == "cifar10":
